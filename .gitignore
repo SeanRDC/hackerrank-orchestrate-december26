@@ -1,0 +1,22 @@
+# Development transcript, traces, and generated submission artifacts (root-anchored
+# so that the tracked kickoff template dataset/output.csv is NOT ignored).
+/log.txt
+/agent-trace/
+/agent-trace.zip
+/chat_transcript.zip
+/chat_transcript.md
+/code.zip
+/output.csv
+/submission-stage/
+
+# Secrets / local configuration
+.env
+.env.*
+!.env.example
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
