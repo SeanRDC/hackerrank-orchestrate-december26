@@ -51,7 +51,7 @@ CSV_ENUM_COLUMNS = {"objective", "success_event", "secondary_metric", "secondary
                     "secondary_limit_pct", "campaign_id", "outcome_value_usd", "incentive_cost_usd"}
 
 
-ANALYST_NOTES = """\    
+ANALYST_NOTES = """\
 ## 0. Executive summary (analyst notes)
 
 Hand-written on 2026-12-12 from this script's output; every claim below is backed by a generated
@@ -335,7 +335,7 @@ def section_sqlite(r: Report) -> dict[str, dict[str, list[tuple]]]:
             r.code(sql, "sql")
             r.p("")
             prof = []
-            for idx, (_, cname, ctype, notnull, _default, pk) in enumerate(cols):
+            for idx, (_, cname, ctype, notnull, _, pk) in enumerate(cols):
                 vals = [row[idx] for row in rows]
                 nonnull = [v for v in vals if v is not None]
                 nulls = len(vals) - len(nonnull)
@@ -364,7 +364,7 @@ def section_sqlite(r: Report) -> dict[str, dict[str, list[tuple]]]:
     return tables
 
 
-def describe_column(cname: str, nonnull: list[Any], distinct: Counter) -> str:
+def describe_column(_cname: str, nonnull: list[Any], distinct: Counter) -> str:
     if not nonnull:
         return "all NULL"
     if all(isinstance(v, str) for v in nonnull):
@@ -594,7 +594,6 @@ def section_sqlite_relations(r: Report, t: dict, requests: list[dict], samples: 
     dels_per_arm = Counter(len(d) for v in comps.values() for d in v.values())
     r.bullet(f"ab_tests: {len(comps)} comparisons; arms per comparison {dict(arms_per)}; "
              f"deliveries per arm {dict(sorted(dels_per_arm.items()))}")
-    arm_reuse = Counter(a["arm_id"] for a in ab)
     shared_arm_ids = Counter()
     for cid, arms in comps.items():
         for arm in arms:
