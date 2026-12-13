@@ -130,6 +130,22 @@ class RateLimiter:
                 "requests_last_minute": len(st.req_times), "tokens_last_day": sum(t for _, t in st.tpd_events),
                 "blocked_for_s": round(max(0.0, st.blocked_until - now), 3)}
 
+    def tpd_remaining_fraction(self, model: str) -> float | None:
+        """Share of the day's token budget still free (local ledger incl. primed usage); None if no TPD seed."""
+        st = self._state(model)
+        if not st.tpd:
+            return None
+        self._prune(st, self._clock())
+        used = sum(t for _, t in st.tpd_events)
+        return max(0.0, 1.0 - used / st.tpd)
+
+    def prime_tpd(self, model: str, tokens: int, age_s: float = 0.0) -> None:
+        """Seed usage already spent today (e.g. from earlier runs' usage ledgers) so spillover sees it."""
+        if tokens > 0 and 0 <= age_s < DAY_S:
+            st = self._state(model)
+            st.tpd_events.append((self._clock() - age_s, int(tokens)))
+            st.tpd_events = deque(sorted(st.tpd_events))
+
     def _refill(self, st: _ModelState, now: float) -> None:
         if st.tpm:
             st.tpm_available = min(float(st.tpm), st.tpm_available + (now - st.tpm_updated) * st.tpm / MINUTE_S)

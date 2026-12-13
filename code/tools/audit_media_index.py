@@ -24,7 +24,7 @@ from agent.routing import load_routing  # noqa: E402
 from config.settings import get_settings  # noqa: E402
 from data.loaders import resolve_media_part  # noqa: E402
 from data.repository import Repository  # noqa: E402
-from media.index import PROMPT_VERSION, discover_assets, file_sha256, read_entries  # noqa: E402
+from media.index import ACCEPTED_PROMPT_VERSIONS, PROMPT_VERSION, MediaIndex, discover_assets, file_sha256, read_entries  # noqa: E402
 
 
 def audit() -> dict:
@@ -33,10 +33,7 @@ def audit() -> dict:
     with Repository(s.dataset_dir) as repo:
         assets = discover_assets(repo)
     entries, bad = read_entries(s.media_index_path)
-    latest = {}
-    for e in entries:
-        if e.prompt_version == PROMPT_VERSION:
-            latest[e.media_path] = e
+    latest = MediaIndex(entries).by_path
     cov = Counter()
     degraded, missing, stale = [], [], []
     for a in assets:
@@ -47,7 +44,9 @@ def audit() -> dict:
         if e.sha256 != file_sha256(resolve_media_part(a.media_path, s.dataset_dir)):
             stale.append(a.media_path)
             continue
-        cov[f"{a.kind}_{'degraded' if e.degraded else 'clean'}"] += 1
+        cov[f"{a.kind}_{'degraded' if e.degraded else 'clean'}_{e.vision_status}"] += 1
+        if a.kind == "video":
+            cov["videos_with_transcript"] += e.transcript is not None
         if e.degraded:
             degraded.append({"media_path": a.media_path, "reasons": list(e.degraded_reasons)})
     ledger = read_jsonl(s.runs_dir / "media_index_usage.jsonl")
@@ -78,7 +77,7 @@ def audit() -> dict:
         ts = [datetime.fromisoformat(r["ts"]) for r in ledger if r["run_id"] == rid]
         by_run[rid] = {"first": min(ts).isoformat(timespec="seconds"), "last": max(ts).isoformat(timespec="seconds"),
                        "span_s": round((max(ts) - min(ts)).total_seconds(), 1), "attempts": len(ts)}
-    return {"prompt_version": PROMPT_VERSION, "referenced_files": len(assets),
+    return {"prompt_version": PROMPT_VERSION, "accepted_versions": list(ACCEPTED_PROMPT_VERSIONS), "referenced_files": len(assets),
             "videos": sum(a.kind == "video" for a in assets), "images": sum(a.kind == "image" for a in assets),
             "coverage": dict(cov), "degraded": degraded, "missing": missing, "stale": stale,
             "invalid_lines": bad, "index_lines": len(entries),
@@ -89,7 +88,7 @@ def spot(spec: str) -> dict:
     s = get_settings()
     path, _, window = spec.partition(":")
     entries, _ = read_entries(s.media_index_path)
-    e = next((x for x in reversed(entries) if x.media_path == path and x.prompt_version == PROMPT_VERSION), None)
+    e = MediaIndex(entries).entry(path)
     if e is None:
         return {"media_path": path, "error": "not indexed"}
     out = {"media_path": path, "kind": e.kind, "degraded": e.degraded, "summary": e.summary.model_dump(mode="json")}

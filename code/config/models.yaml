@@ -75,27 +75,27 @@ roles:
     temperature: 0
     response: text
     max_completion_tokens: 8
-  narrate:       # Tier A: deterministic decision, LLM narrates
+  narrate:       # Tier A: deterministic decision, LLM narrates (Step 8 budget: 300 out, low effort)
     chain: [openai/gpt-oss-20b, openai/gpt-oss-120b, qwen/qwen3.8-27b]
     on_exhausted: deterministic_template
     temperature: 0
     response: json_schema
-    max_completion_tokens: 1200
+    max_completion_tokens: 300
     reasoning_effort: {openai/gpt-oss-20b: low, openai/gpt-oss-120b: low, qwen/qwen3.8-27b: none}
-  reason:        # Tier B: comparison / test reasoning over deterministic facts
-    chain: [openai/gpt-oss-120b, qwen/qwen3.8-27b, openai/gpt-oss-20b]
+  reason:        # Tier B: comparison / test reasoning over deterministic facts (650 out, low effort)
+    chain: [openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b]
     on_exhausted: deterministic_skeleton
     temperature: 0
     response: json_schema
-    max_completion_tokens: 2500
-    reasoning_effort: {openai/gpt-oss-120b: medium, qwen/qwen3.8-27b: low, openai/gpt-oss-20b: high}
-  creative:      # Tier C: creative / multimodal judgement over pre-indexed media facts
-    chain: [openai/gpt-oss-120b, qwen/qwen3.8-27b]
+    max_completion_tokens: 650
+    reasoning_effort: {openai/gpt-oss-120b: low, openai/gpt-oss-20b: low, qwen/qwen3.8-27b: none}
+  creative:      # Tier C: creative / compliance judgement over pre-indexed media facts (750 out, low effort)
+    chain: [openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b]
     on_exhausted: deterministic_skeleton
     temperature: 0
     response: json_schema
-    max_completion_tokens: 2500
-    reasoning_effort: {openai/gpt-oss-120b: medium, qwen/qwen3.8-27b: low}
+    max_completion_tokens: 750
+    reasoning_effort: {openai/gpt-oss-120b: low, openai/gpt-oss-20b: low, qwen/qwen3.8-27b: none}
   extract:       # residual constraint extraction (§2.3)
     chain: [openai/gpt-oss-20b]
     on_exhausted: flag_case

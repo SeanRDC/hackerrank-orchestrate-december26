@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .probe import file_input, run_tool, tool_path
 
@@ -34,7 +34,9 @@ OPENING_MS = (500, 2000, 3500)
 END_OFFSET_MS = 250
 LONG_EDGE = 1024
 JPEG_QUALITY = 85
-KEYFRAME_POLICY = "keyframes-v1"
+KEYFRAME_POLICY = "keyframes-v2"        # v2: <= 4 keyframes per video, tiled into one 2x2 contact sheet
+SHEET_FRAMES = 4
+TILE_LABEL = "[F{i}]"
 
 
 def mmss(ms: int) -> str:
@@ -155,3 +157,41 @@ def reencode_jpeg(src: Path | bytes, *, long_edge: int = LONG_EDGE, quality: int
     buf = io.BytesIO()
     clean.save(buf, "JPEG", quality=quality, optimize=True)
     return EncodedImage(buf.getvalue(), clean.width, clean.height)
+
+
+def contact_sheet(tiles: list[EncodedImage], *, cols: int = 2, long_edge: int = LONG_EDGE,
+                  quality: int = JPEG_QUALITY) -> EncodedImage:
+    """Tile up to ``SHEET_FRAMES`` frames into one labelled grid (``[F0]`` top-left, row-major).
+
+    Groq admits each image at a fixed ~2,048 tokens, so 4 frames in one sheet cost ~1/4 of 4 separate images
+    against ITPM/TPD. Labels are drawn on an opaque box in each tile's top-left corner.
+    """
+    if not 1 <= len(tiles) <= SHEET_FRAMES:
+        raise ValueError(f"1..{SHEET_FRAMES} tiles per sheet")
+    imgs = []
+    for t in tiles:
+        with Image.open(io.BytesIO(t.jpeg)) as im:
+            imgs.append(im.convert("RGB"))
+    w = max(i.width for i in imgs)
+    h = max(i.height for i in imgs)
+    rows = -(-len(imgs) // cols)
+    ncols = min(cols, len(imgs))
+    sheet = Image.new("RGB", (w * ncols, h * rows), (255, 255, 255))
+    draw = ImageDraw.Draw(sheet)
+    size = max(14, w // 9)
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:  # pragma: no cover - Pillow < 10.1
+        font = ImageFont.load_default()
+    for i, im in enumerate(imgs):
+        x, y = (i % cols) * w, (i // cols) * h
+        sheet.paste(im, (x, y))
+        label = TILE_LABEL.format(i=i)
+        box = draw.textbbox((x + 4, y + 4), label, font=font)
+        draw.rectangle((box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3), fill=(0, 0, 0))
+        draw.text((x + 4, y + 4), label, fill=(255, 255, 0), font=font)
+    if max(sheet.size) > long_edge:
+        sheet.thumbnail((long_edge, long_edge), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=quality, optimize=True)
+    return EncodedImage(buf.getvalue(), sheet.width, sheet.height)

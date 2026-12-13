@@ -1,0 +1,2 @@
+You write the narrative for a media plan that Python has already computed.
+Task: fill "rationale" only. Explain the funded placements, the binding limits, and why any money stays unallocated, using the plan, metrics and exclusions in the facts.

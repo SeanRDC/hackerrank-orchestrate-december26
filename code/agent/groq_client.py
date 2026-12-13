@@ -260,6 +260,11 @@ class GroqClient:
                 continue
             br = self.breaker(model)
             ctx = _Ctx(role, case_id, stage, prefix, depth)
+            if self._should_spill(spec.chain, depth):
+                frac = self.limiter.tpd_remaining_fraction(model)
+                self._ledger(ctx, model, 0, "spilled_tpd_headroom", error=f"tpd remaining {frac:.1%}")
+                failures.append(f"{model}:tpd_headroom")
+                continue
             if not br.allow():
                 self._ledger(ctx, model, 0, f"skipped_breaker_{br.state.value}")
                 failures.append(f"{model}:breaker_{br.state.value}")
@@ -274,6 +279,22 @@ class GroqClient:
                 continue
             return replace(result, failures_before=tuple(failures))
         raise AllModelsFailed(role, failures)
+
+    def _should_spill(self, chain: list[str], depth: int) -> bool:
+        """Proactive TPD spillover: skip ``chain[depth]`` when its remaining daily tokens are below
+        ``tpd_spill_fraction`` and a later chat model in the chain is closed-breaker with more headroom."""
+        frac = self.limiter.tpd_remaining_fraction(chain[depth])
+        if frac is None or frac >= self.s.tpd_spill_fraction:
+            return False
+        for nxt in chain[depth + 1:]:
+            if self.routing.models[nxt].endpoint != "chat":
+                continue
+            if self.breaker(nxt).state is not BreakerState.CLOSED:
+                continue
+            f2 = self.limiter.tpd_remaining_fraction(nxt)
+            if f2 is None or f2 >= self.s.tpd_spill_fraction:
+                return True
+        return False
 
     async def _try_model(self, model: str, spec: RoleSpec, messages: list[dict[str, Any]],
                          response_model: type[BaseModel] | None, ctx: _Ctx, br: CircuitBreaker) -> ChatResult:
@@ -348,6 +369,11 @@ class GroqClient:
         text = _error_text(r)
         if r.status_code == 429:
             ra = self.limiter.retry_after(headers)
+            if "per day" in text.lower():                # TPD / RPD exhausted: spill to the next model now
+                br.record_failure("quota", open_for_s=max(ra or 0.0, self.s.breaker_max_cooldown_s))
+                self._ledger(ctx, model, attempt_no, "quota_exhausted_daily", http_status=429, latency_ms=latency_ms,
+                             request_id=rid, error=text)
+                raise ModelUnavailable(f"{model}: daily quota exhausted")
             if ra is not None and ra > self.s.breaker_max_retry_after_s:
                 br.record_failure("rate_limit_long", open_for_s=ra)
                 self._ledger(ctx, model, attempt_no, "rate_limited_long", http_status=429,

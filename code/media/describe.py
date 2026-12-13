@@ -20,8 +20,9 @@ from schemas.base import StrictModel
 from .frames import EncodedImage, mmss
 
 ROLE = "media_vision"
-VISION_PROMPT_VERSION = "media-vision-v1"
+VISION_PROMPT_VERSION = "media-vision-v2"    # v2: mandatory item_counts, 2x2 contact sheets
 MAX_IMAGES_PER_CALL = 3
+MAX_FRAMES_PER_CALL = 9
 
 class ItemCount(StrictModel):
     item: str = Field(min_length=1, max_length=80)
@@ -38,7 +39,7 @@ class ImageDescription(StrictModel):
 
 
 class FrameDescription(StrictModel):
-    frame_index: int = Field(ge=0, lt=MAX_IMAGES_PER_CALL)
+    frame_index: int = Field(ge=0, lt=9)
     on_screen_text: list[str] = Field(default_factory=list, max_length=30)
     visual_summary: str = Field(max_length=400)
     item_counts: list[ItemCount] = Field(default_factory=list, max_length=12)
@@ -46,7 +47,7 @@ class FrameDescription(StrictModel):
 
 
 class FrameBatchDescription(StrictModel):
-    frames: list[FrameDescription] = Field(min_length=1, max_length=MAX_IMAGES_PER_CALL)
+    frames: list[FrameDescription] = Field(min_length=1, max_length=9)
     detected_language: str | None = Field(default=None, max_length=40)
 
     @model_validator(mode="after")
@@ -65,11 +66,13 @@ SYSTEM_PROMPT = (
     "badges, disclaimers, UI labels, logos as text). Keep original language and spelling. No paraphrase.\n"
     "- visual_elements / visual_summary: terse noun phrases (subjects, products, phone/app UI shots, scene, "
     "setting). No marketing judgement.\n"
-    "- item_counts: count clearly countable featured items (e.g. cups, bottles, phones, people). Omit if unsure.\n"
+    "- item_counts: ALWAYS fill it. Count every featured countable item exactly (cups, glasses, bottles, cans, "
+    "phones, devices, boxes, people). Use [] only when nothing countable is featured.\n"
     "- cta_shown: the call-to-action text exactly as shown (button/overlay), else null.\n"
     "- detected_language: the language of the on-screen copy as a BCP-47 code (e.g. en, hi, vi), else null.\n"
     "- opening_hook: one short phrase for what grabs attention first.\n"
-    "- Never guess timestamps; refer to frames only by the given frame_index.\n"
+    "- Never guess timestamps; refer to frames only by the given frame_index. In a contact sheet each tile "
+    "carries a label [F0], [F1], ... in its top-left corner: tile [Fk] is frame_index k.\n"
     "Answer with JSON only, matching the schema. Be terse."
 )
 
@@ -91,6 +94,23 @@ class Describer:
         assert isinstance(res.parsed, ImageDescription)
         return res.parsed, res
 
+    async def describe_sheet(self, sheet: EncodedImage, timestamps: Sequence[int], *,
+                             media_path: str) -> tuple[FrameBatchDescription, ChatResult]:
+        if not 1 <= len(timestamps) <= 4:
+            raise ValueError("1..4 tiles per contact sheet")
+        labels = "; ".join(f"[F{i}] = frame_index {i} = video time {mmss(ts)}" for i, ts in enumerate(timestamps))
+        content: list[dict] = [{"type": "text", "text": (
+            f"One contact sheet of {len(timestamps)} keyframes from one advertising video, tiles in time order "
+            f"({labels}). Return FrameBatchDescription JSON with one entry per frame_index.")}, _image_part(sheet)]
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+        res = await self.c.chat(ROLE, messages, response_model=FrameBatchDescription,
+                                stage=f"media_vision:{media_path}")
+        parsed = res.parsed
+        assert isinstance(parsed, FrameBatchDescription)
+        if {f.frame_index for f in parsed.frames} - set(range(len(timestamps))):
+            raise ValueError("vision output references a tile that was not sent")
+        return parsed, res
+
     async def describe_frames(self, frames: Sequence[tuple[int, EncodedImage]], *,
                               media_path: str) -> tuple[FrameBatchDescription, ChatResult]:
         """``frames`` = [(timestamp_ms, image)], at most 3, in time order."""
@@ -109,3 +129,4 @@ class Describer:
         if {f.frame_index for f in parsed.frames} - set(range(len(frames))):
             raise ValueError("vision output references a frame_index that was not sent")
         return parsed, res
+

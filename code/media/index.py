@@ -41,15 +41,20 @@ from data.visibility import id_key
 from schemas.base import StrictModel
 from schemas.evidence import MediaFact
 
-from .describe import MAX_IMAGES_PER_CALL, VISION_PROMPT_VERSION, Describer, FrameBatchDescription, ItemCount
-from .frames import (KEYFRAME_POLICY, EncodedImage, clean_work_dir, extract_audio, extract_frame, mmss,
-                     plan_keyframes, reencode_jpeg, work_dir)
+from .describe import VISION_PROMPT_VERSION, Describer, FrameBatchDescription, ItemCount
+from .frames import (KEYFRAME_POLICY, SHEET_FRAMES, EncodedImage, clean_work_dir, contact_sheet, extract_audio,
+                     extract_frame, mmss, plan_keyframes, reencode_jpeg, work_dir)
 from .probe import MediaToolError, ProbeResult, probe
 from .transcribe import Transcriber, Transcript
 
 INDEX_SCHEMA = "media-index-v1"
 ASR_PROMPT_VERSION = "media-asr-v1"
 PROMPT_VERSION = f"{VISION_PROMPT_VERSION}+{ASR_PROMPT_VERSION}+{KEYFRAME_POLICY}"
+# Earlier, still-valid prompt versions (the 13 live qwen entries of Step 7). Loaders accept them; new work uses
+# PROMPT_VERSION. Order = preference when one path has several entries (later = preferred).
+LEGACY_PROMPT_VERSIONS = ("media-vision-v1+media-asr-v1+keyframes-v1",)
+ACCEPTED_PROMPT_VERSIONS = (*LEGACY_PROMPT_VERSIONS, PROMPT_VERSION)
+VisionStatus = Literal["described", "pending", "failed"]
 _CREDENTIAL = re.compile(r"gsk_[A-Za-z0-9]{10,}")
 
 
@@ -126,6 +131,7 @@ class MediaIndexEntry(StrictModel):
     frames: tuple[FrameEntry, ...] = ()
     transcript: TranscriptOut | None = None
     models: dict[str, str] = Field(default_factory=dict)
+    vision_status: VisionStatus = "described"      # "pending" = audio-only entry awaiting a vision pass
     degraded: bool = False
     degraded_reasons: tuple[str, ...] = ()
     usage: IndexUsage = Field(default_factory=IndexUsage)
@@ -168,13 +174,17 @@ class MediaIndexEntry(StrictModel):
 class MediaIndex:
     """Lookup over index entries. Implements ``agent.tools.MediaIndexLike`` (``facts_for(media_path)``)."""
 
-    def __init__(self, entries: Iterable[MediaIndexEntry], *, prompt_version: str | None = PROMPT_VERSION) -> None:
+    def __init__(self, entries: Iterable[MediaIndexEntry], *,
+                 prompt_versions: Sequence[str] | None = ACCEPTED_PROMPT_VERSIONS) -> None:
         self.by_key: dict[tuple[str, str, str], MediaIndexEntry] = {}
         for e in entries:
-            self.by_key[e.key] = e                                   # latest line wins
+            self.by_key[e.key] = e                                   # latest line per key wins
         self.by_path: dict[str, MediaIndexEntry] = {}
-        for e in self.by_key.values():
-            if prompt_version is None or e.prompt_version == prompt_version:
+        for e in self.by_key.values():                               # insertion order = file order
+            if prompt_versions is not None and e.prompt_version not in prompt_versions:
+                continue
+            cur = self.by_path.get(e.media_path)
+            if cur is None or _rank(e) >= _rank(cur):
                 self.by_path[e.media_path] = e
         self._facts = {p: e.to_media_facts() for p, e in self.by_path.items()}
 
@@ -189,6 +199,11 @@ class MediaIndex:
 
     def all_facts(self) -> tuple[MediaFact, ...]:
         return tuple(f for p in sorted(self._facts) for f in self._facts[p])
+
+
+def _rank(e: MediaIndexEntry) -> tuple[int, int]:
+    """Preference: a clean described entry beats a degraded one beats a vision-pending (audio-only) one."""
+    return ({"described": 2, "failed": 1, "pending": 0}[e.vision_status] - (1 if e.degraded else 0), 0)
 
 
 def file_sha256(path: Path) -> str:
@@ -211,7 +226,7 @@ def read_entries(path: Path) -> tuple[list[MediaIndexEntry], int]:
 
 
 def load_media_index(path: Path, *, dataset_dir: Path | None = None,
-                     prompt_version: str | None = PROMPT_VERSION) -> MediaIndex:
+                     prompt_versions: Sequence[str] | None = ACCEPTED_PROMPT_VERSIONS) -> MediaIndex:
     """Load the index; with ``dataset_dir``, entries whose file hash no longer matches are dropped (stale)."""
     entries, _ = read_entries(path)
     if dataset_dir is not None:
@@ -226,7 +241,7 @@ def load_media_index(path: Path, *, dataset_dir: Path | None = None,
             if cache[e.media_path] == e.sha256:
                 keep.append(e)
         entries = keep
-    return MediaIndex(entries, prompt_version=prompt_version)
+    return MediaIndex(entries, prompt_versions=prompt_versions)
 
 
 # ------------------------------------------------------------------------------------------- discovery
@@ -317,11 +332,20 @@ class MediaIndexer:
         self.keep_work = keep_work
 
     # -- state -----------------------------------------------------------------------------------------
-    def done_keys(self, *, retry_degraded: bool) -> set[tuple[str, str, str]]:
+    def current(self) -> MediaIndex:
         repair_jsonl_tail(self.index_path)
         entries, _ = read_entries(self.index_path)
-        latest = {e.key: e for e in entries}
-        return {k for k, e in latest.items() if not (retry_degraded and e.degraded)}
+        return MediaIndex(entries)
+
+    @staticmethod
+    def is_done(e: MediaIndexEntry | None, sha: str, *, audio_only: bool, retry_degraded: bool) -> bool:
+        if e is None or e.sha256 != sha:
+            return False
+        if audio_only:
+            return e.kind == "image" or e.transcript is not None or not e.probe.has_audio
+        if e.vision_status == "pending":                 # audio-only entry: the vision pass is still owed
+            return False
+        return not (retry_degraded and e.degraded)       # described or failed: done unless retrying degraded
 
     def _write(self, entry: MediaIndexEntry) -> None:
         payload = entry.model_dump(mode="json")
@@ -332,26 +356,32 @@ class MediaIndexer:
 
     # -- run ---------------------------------------------------------------------------------------------
     async def run(self, assets: Sequence[AssetRef], *, rebuild: bool = False, retry_degraded: bool = False,
-                  limit: int | None = None, progress=None) -> IndexReport:
+                  limit: int | None = None, audio_only: bool = False, progress=None) -> IndexReport:
         t0 = time.monotonic()
         rep = IndexReport(total=len(assets))
-        done = set() if rebuild else self.done_keys(retry_degraded=retry_degraded)
+        index = self.current()
+        shas = {a.media_path: file_sha256(resolve_media_part(a.media_path, self.dataset_dir)) for a in assets}
+
+        def done(a: AssetRef) -> bool:
+            return not rebuild and self.is_done(index.entry(a.media_path), shas[a.media_path], audio_only=audio_only,
+                                                retry_degraded=retry_degraded)
         todo = 0
         for i, asset in enumerate(assets):
             real = resolve_media_part(asset.media_path, self.dataset_dir)
-            sha = file_sha256(real)
-            if (asset.media_path, sha, PROMPT_VERSION) in done:
+            sha = shas[asset.media_path]
+            if done(asset):
                 rep.skipped += 1
                 continue
             if limit is not None and todo >= limit:
                 break
             todo += 1
+            prior = index.entry(asset.media_path)
+            prior = prior if prior is not None and prior.sha256 == sha else None
             try:
-                entry = await self.index_asset(asset, real, sha)
+                entry = (await self.audio_entry(asset, real, sha) if audio_only
+                         else await self.index_asset(asset, real, sha, prior=prior))
             except IndexDeferred as exc:
-                rep.deferred = [a.media_path for a in assets[i:]
-                                if (a.media_path, file_sha256(resolve_media_part(a.media_path, self.dataset_dir)),
-                                    PROMPT_VERSION) not in done]
+                rep.deferred = [a.media_path for a in assets[i:] if not done(a)]
                 if progress:
                     progress(f"deferred at {asset.media_path}: {exc}")
                 break
@@ -372,16 +402,71 @@ class MediaIndexer:
         rep.elapsed_s = round(time.monotonic() - t0, 1)
         return rep
 
-    async def index_asset(self, asset: AssetRef, real: Path, sha: str) -> MediaIndexEntry:
+    async def index_asset(self, asset: AssetRef, real: Path, sha: str, *,
+                          prior: MediaIndexEntry | None = None) -> MediaIndexEntry:
         meta = probe(asset.media_path, self.dataset_dir)
         wd = work_dir(self.s.runs_dir, sha)
         try:
             if asset.kind == "image":
                 return await self._image(asset, sha, meta, real)
-            return await self._video(asset, sha, meta, real, wd)
+            return await self._video(asset, sha, meta, real, wd, prior=prior)
         finally:
             if not self.keep_work:
                 clean_work_dir(wd)
+
+    async def audio_entry(self, asset: AssetRef, real: Path, sha: str) -> MediaIndexEntry:
+        """Whisper only (no vision call): a ``vision_status = pending`` entry a later vision pass merges into."""
+        if asset.kind != "video":
+            raise ValueError(f"{asset.media_path}: audio-only indexing applies to videos")
+        meta = probe(asset.media_path, self.dataset_dir)
+        wd = work_dir(self.s.runs_dir, sha)
+        reasons: list[str] = []
+        usage: dict[str, Any] = defaultdict(int)
+        try:
+            transcript = await self._asr(asset, meta, real, wd, reasons)
+        finally:
+            if not self.keep_work:
+                clean_work_dir(wd)
+        t_out = self._transcript_out(transcript, usage, meta)
+        speech = next((x.text for x in (t_out.segments if t_out else ()) if x.text and not x.likely_no_speech), None)
+        summary = AssetSummary(detected_language=transcript.language if transcript else None,
+                               opening_hook=f'voice: "{speech[:120]}"' if speech else None)
+        return MediaIndexEntry(**self._base(asset, sha, meta), summary=summary, transcript=t_out,
+                               models={"asr": transcript.model} if transcript else {}, vision_status="pending",
+                               degraded=bool(reasons), degraded_reasons=tuple(reasons), usage=_usage(usage))
+
+    async def _asr(self, asset: AssetRef, meta: ProbeResult, real: Path, wd: Path,
+                   reasons: list[str]) -> Transcript | None:
+        if not meta.has_audio:
+            return None
+        mp3 = extract_audio(real, wd / "audio.mp3")
+        try:
+            return await self.transcriber.transcribe(mp3.read_bytes(), filename="audio.mp3",
+                                                     audio_seconds=(meta.duration_ms or 0) / 1000,
+                                                     media_path=asset.media_path)
+        except AuthError:
+            raise
+        except AllModelsFailed as exc:
+            if _is_deferral(exc):
+                raise IndexDeferred(str(exc)) from None
+            reasons.append(f"asr: {redact_text(str(exc))[:160]}")
+        except GroqError as exc:
+            reasons.append(f"asr: {type(exc).__name__}")
+        return None
+
+    @staticmethod
+    def _transcript_out(transcript: Transcript | None, usage: dict[str, Any], meta: ProbeResult) -> TranscriptOut | None:
+        if transcript is None:
+            return None
+        usage["asr_calls"] += 1
+        usage["audio_seconds"] += transcript.duration_s or (meta.duration_ms or 0) / 1000
+        return TranscriptOut(model=transcript.model, language=transcript.language, duration_s=transcript.duration_s,
+                             text=transcript.text, segments=tuple(
+                                 TranscriptSegmentOut(start_ms=s.start_ms, end_ms=s.end_ms, start_mmss=mmss(s.start_ms),
+                                                      end_mmss=mmss(s.end_ms), text=s.text,
+                                                      no_speech_prob=s.no_speech_prob,
+                                                      likely_no_speech=s.likely_no_speech)
+                                 for s in transcript.segments))
 
     def _base(self, asset: AssetRef, sha: str, meta: ProbeResult) -> dict[str, Any]:
         pm = ProbeMeta(**{k: v for k, v in meta.as_dict().items() if k in ProbeMeta.model_fields})
@@ -420,42 +505,32 @@ class MediaIndexer:
             opening_hook=d.opening_hook)
         return MediaIndexEntry(**self._base(asset, sha, meta), summary=summary,
                                models={"vision": usage["vision_model"]} if usage.get("vision_model") else {},
+                               vision_status="failed" if d is None else "described",
                                degraded=bool(reasons), degraded_reasons=tuple(reasons), usage=_usage(usage))
 
-    async def _video(self, asset: AssetRef, sha: str, meta: ProbeResult, real: Path, wd: Path) -> MediaIndexEntry:
+    async def _video(self, asset: AssetRef, sha: str, meta: ProbeResult, real: Path, wd: Path, *,
+                     prior: MediaIndexEntry | None = None) -> MediaIndexEntry:
         reasons: list[str] = []
         usage: dict[str, Any] = defaultdict(int)
         if not meta.duration_ms:
             raise MediaToolError(f"{asset.media_path}: no duration")
-        plan = plan_keyframes(meta.duration_ms, asset.segment_windows_ms)
+        plan = plan_keyframes(meta.duration_ms, asset.segment_windows_ms, max_frames=SHEET_FRAMES)
         encoded: list[tuple[int, EncodedImage]] = []
         for k in plan:
             png = extract_frame(real, k.timestamp_ms, wd / f"frame_{k.timestamp_ms:07d}.png")
             encoded.append((k.timestamp_ms, reencode_jpeg(png)))
+        reuse = prior.transcript if prior is not None and prior.transcript is not None else None
 
         async def asr() -> Transcript | None:
-            if not meta.has_audio:
-                return None
-            mp3 = extract_audio(real, wd / "audio.mp3")
-            try:
-                return await self.transcriber.transcribe(mp3.read_bytes(), filename="audio.mp3",
-                                                         audio_seconds=meta.duration_ms / 1000,
-                                                         media_path=asset.media_path)
-            except AuthError:
-                raise
-            except AllModelsFailed as exc:
-                if _is_deferral(exc):
-                    raise IndexDeferred(str(exc)) from None
-                reasons.append(f"asr: {redact_text(str(exc))[:160]}")
-            except GroqError as exc:
-                reasons.append(f"asr: {type(exc).__name__}")
-            return None
+            return None if reuse is not None else await self._asr(asset, meta, real, wd, reasons)
 
         async def vision() -> list[FrameBatchDescription | None]:
             out = []
-            for j in range(0, len(encoded), MAX_IMAGES_PER_CALL):
-                batch = encoded[j:j + MAX_IMAGES_PER_CALL]
-                out.append(await self._vision(self.describer.describe_frames(batch, media_path=asset.media_path),
+            for j in range(0, len(encoded), SHEET_FRAMES):
+                batch = encoded[j:j + SHEET_FRAMES]
+                sheet = contact_sheet([img for _, img in batch])
+                out.append(await self._vision(self.describer.describe_sheet(sheet, [t for t, _ in batch],
+                                                                            media_path=asset.media_path),
                                               reasons, usage))
             return out
 
@@ -463,7 +538,7 @@ class MediaIndexer:
         frames: list[FrameEntry] = []
         langs: list[str] = []
         for j, b in enumerate(batches):
-            chunk = plan[j * MAX_IMAGES_PER_CALL:(j + 1) * MAX_IMAGES_PER_CALL]
+            chunk = plan[j * SHEET_FRAMES:(j + 1) * SHEET_FRAMES]
             got = {f.frame_index: f for f in b.frames} if b is not None else {}
             if b is not None and b.detected_language:
                 langs.append(b.detected_language)
@@ -478,26 +553,16 @@ class MediaIndexer:
         missing = [f.timestamp_mmss for f in frames if not f.described]
         if missing and not any(r.startswith("vision") for r in reasons):
             reasons.append(f"vision: no description for frames {', '.join(missing)}")
-        t_out = None
-        if transcript is not None:
-            usage["asr_calls"] += 1
-            usage["audio_seconds"] += transcript.duration_s or meta.duration_ms / 1000
-            t_out = TranscriptOut(model=transcript.model, language=transcript.language, duration_s=transcript.duration_s,
-                                  text=transcript.text, segments=tuple(
-                                      TranscriptSegmentOut(start_ms=s.start_ms, end_ms=s.end_ms, start_mmss=mmss(s.start_ms),
-                                                           end_mmss=mmss(s.end_ms), text=s.text,
-                                                           no_speech_prob=s.no_speech_prob,
-                                                           likely_no_speech=s.likely_no_speech)
-                                      for s in transcript.segments))
+        t_out = reuse if reuse is not None else self._transcript_out(transcript, usage, meta)
         ctas = [f.cta_shown for f in frames if f.cta_shown]
         first = next((f for f in frames if f.described), None)
-        speech = next((s.text for s in (t_out.segments if t_out else ()) if s.text and not s.likely_no_speech), None)
+        speech = next((x.text for x in (t_out.segments if t_out else ()) if x.text and not x.likely_no_speech), None)
         hook = None
         if first is not None:
             hook = f"{first.timestamp_mmss}: " + (" / ".join(first.on_screen_text[:3]) or first.visual_summary)
             if speech:
                 hook += f' (voice: "{speech[:120]}")'
-        lang = max(set(langs), key=langs.count) if langs else (transcript.language if transcript else None)
+        lang = max(set(langs), key=langs.count) if langs else (t_out.language if t_out else None)
         summary = AssetSummary(on_screen_text=_dedupe(t for f in frames for t in f.on_screen_text),
                                visual_elements=_dedupe(f.visual_summary for f in frames if f.visual_summary),
                                item_counts=_max_counts(f.item_counts for f in frames),
@@ -505,11 +570,12 @@ class MediaIndexer:
         models = {}
         if usage.get("vision_model"):
             models["vision"] = usage["vision_model"]
-        if transcript is not None:
-            models["asr"] = transcript.model
+        if t_out is not None:
+            models["asr"] = t_out.model
+        status: VisionStatus = "described" if any(f.described for f in frames) else "failed"
         return MediaIndexEntry(**self._base(asset, sha, meta), summary=summary, frames=tuple(frames), transcript=t_out,
-                               models=models, degraded=bool(reasons), degraded_reasons=tuple(reasons),
-                               usage=_usage(usage))
+                               models=models, vision_status=status, degraded=bool(reasons),
+                               degraded_reasons=tuple(reasons), usage=_usage(usage))
 
 
 def _usage(u: dict[str, Any]) -> IndexUsage:
@@ -525,7 +591,7 @@ def usage_path(settings: Settings) -> Path:
 
 async def run_index(settings: Settings, routing: Routing, *, rebuild: bool = False, retry_degraded: bool = False,
                     limit: int | None = None, only: Sequence[str] = (), tpd_from_server: bool = False,
-                    progress=print) -> IndexReport:
+                    audio_only: bool = False, progress=print) -> IndexReport:
     if tpd_from_server:
         # TPD is not sent in rate-limit headers and the seed is unverified: let the server's 429 decide.
         models = {k: (v.model_copy(update={"limits": v.limits.model_copy(update={"tpd": None})})
@@ -536,9 +602,12 @@ async def run_index(settings: Settings, routing: Routing, *, rebuild: bool = Fal
         assets = discover_assets(repo)
     if only:
         assets = [a for a in assets if a.media_path in set(only)]
+    if audio_only:
+        assets = [a for a in assets if a.kind == "video"]
     async with GroqClient(settings, routing, run_id=run_id, usage_path=usage_path(settings)) as client:
         indexer = MediaIndexer(settings, client)
-        return await indexer.run(assets, rebuild=rebuild, retry_degraded=retry_degraded, limit=limit, progress=progress)
+        return await indexer.run(assets, rebuild=rebuild, retry_degraded=retry_degraded, limit=limit,
+                                 audio_only=audio_only, progress=progress)
 
 
 def cli(args: argparse.Namespace) -> int:
@@ -549,6 +618,7 @@ def cli(args: argparse.Namespace) -> int:
     install_logging("WARNING")
     routing = load_routing(settings.models_config)
     rep = asyncio.run(run_index(settings, routing, rebuild=args.rebuild, retry_degraded=args.retry_degraded,
-                                limit=args.limit, only=tuple(args.only or ()), tpd_from_server=args.tpd_from_server))
+                                limit=args.limit, only=tuple(args.only or ()), tpd_from_server=args.tpd_from_server,
+                                audio_only=getattr(args, "audio_only", False)))
     print(json.dumps(rep.__dict__, indent=2))
     return 0 if not rep.failed and not rep.deferred else 1

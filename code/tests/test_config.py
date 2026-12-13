@@ -109,5 +109,5 @@ def test_cli_dispatch(argv: list[str], command: str) -> None:
 
 
 def test_cli_stub_refuses_to_pretend(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main.main([]) == main.NOT_IMPLEMENTED_EXIT
+    assert main.main(["evaluate", "--run-id", "r"]) == main.NOT_IMPLEMENTED_EXIT      # Step 10 not built yet
     assert "not implemented" in capsys.readouterr().err

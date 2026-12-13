@@ -24,7 +24,7 @@ from data.loaders import MediaPathError
 from data.repository import Repository
 from media import frames as fr
 from media.describe import Describer, FrameBatchDescription
-from media.index import (PROMPT_VERSION, AssetRef, MediaIndexer, discover_assets, file_sha256, load_media_index,
+from media.index import (LEGACY_PROMPT_VERSIONS, PROMPT_VERSION, AssetRef, MediaIndexer, discover_assets, file_sha256, load_media_index,
                          read_entries)
 from media.probe import MediaToolError, probe, run_tool
 from media.transcribe import AudioBudget, Transcriber
@@ -163,7 +163,10 @@ class Api:
     @staticmethod
     def default_vision(body: dict[str, Any]) -> httpx.Response:
         images = [p for p in body["messages"][1]["content"] if p.get("type") == "image_url"]
-        if "keyframes" in body["messages"][1]["content"][0]["text"]:
+        text = body["messages"][1]["content"][0]["text"]
+        if "contact sheet" in text:
+            return chat_ok(frames_json(text.count("[F")), 1100)
+        if "keyframes" in text:
             return chat_ok(frames_json(len(images)), 1440 * len(images) + 300)
         return chat_ok(IMAGE_JSON)
 
@@ -276,13 +279,17 @@ async def test_indexer_end_to_end_resume_and_toolkit(api, settings, tmp_path) ->
     assert bad == 0 and len(entries) == 2
     img, vid = entries
     assert img.kind == "image" and img.summary.item_counts[0].count == 2 and img.summary.on_screen_text.count("CHAGEE") == 1
-    assert vid.prompt_version == PROMPT_VERSION and len(vid.frames) == 9 and vid.transcript is not None
+    assert vid.prompt_version == PROMPT_VERSION and len(vid.frames) == 4 and vid.transcript is not None
     f35 = next(f for f in vid.frames if f.timestamp_ms == 3500)
     assert f35.timestamp_mmss == "00:03.500" and f35.timestamp_sec == 3.5
     assert vid.frames[0].on_screen_text == ("Order ahead in the app",) and vid.summary.cta_shown == "Order now"
     assert vid.transcript.segments[1].start_mmss == "00:02.400" and vid.models == {"vision": QWEN,
                                                                                 "asr": "whisper-large-v3-turbo"}
-    assert vid.usage.vision_calls == 3 and vid.usage.asr_calls == 1 and vid.usage.audio_seconds == 10.0
+    assert vid.usage.vision_calls == 1 and vid.usage.asr_calls == 1 and vid.usage.audio_seconds == 10.0
+    assert vid.vision_status == "described" and all(f.described for f in vid.frames)
+    sheet_call = next(b for b in api.chat_bodies if "contact sheet" in b["messages"][1]["content"][0]["text"])
+    assert sum(p.get("type") == "image_url" for p in sheet_call["messages"][1]["content"]) == 1   # 4 frames, 1 image
+    assert "ALWAYS fill it" in sheet_call["messages"][0]["content"]
     assert vid.summary.opening_hook.startswith("00:00.500") and "Skip the line" in vid.summary.opening_hook
     raw = index_path.read_text(encoding="utf-8")
     assert "Users" not in raw and str(tmp_path) not in raw and FAKE_KEY not in raw
@@ -295,7 +302,7 @@ async def test_indexer_end_to_end_resume_and_toolkit(api, settings, tmp_path) ->
     index = load_media_index(index_path, dataset_dir=DATASET)
     assert len(index) == 2
     kinds = [f.kind for f in index.facts_for(VIDEO)]
-    assert kinds.count("video_frame") == 9 and kinds.count("video_transcript") == 4 and kinds[0] == "video_meta"
+    assert kinds.count("video_frame") == 4 and kinds.count("video_transcript") == 4 and kinds[0] == "video_meta"
     with ToolContext.open(DATASET) as ctx:
         d = ctx.toolkit("case_01").get_creative_dossier("ad_13", media_index=index).data
         assert d.media_status == "indexed" and d.media[0].sha256 == vid.sha256
@@ -344,4 +351,50 @@ def test_loader_drops_stale_hashes(tmp_path: Path) -> None:
     assert len(load_media_index(path)) == 2                                  # no hash check: both current-version
     checked = load_media_index(path, dataset_dir=DATASET)
     assert len(checked) == 1 and checked.entry(IMAGE) is not None and checked.entry(VIDEO) is None
-    assert load_media_index(path, prompt_version=None).entry(IMAGE).prompt_version in (PROMPT_VERSION, "media-vision-v0")
+    assert load_media_index(path, prompt_versions=None).entry(IMAGE).prompt_version in (PROMPT_VERSION, "media-vision-v0")
+
+
+def test_contact_sheet_tiles_and_labels() -> None:
+    tile = fr.reencode_jpeg(DATASET / IMAGE)                                 # 480x600
+    sheet = fr.contact_sheet([tile] * 4)
+    assert max(sheet.width, sheet.height) <= fr.LONG_EDGE and sheet.width < sheet.height
+    with Image.open(io.BytesIO(sheet.jpeg)) as im:
+        crop = im.convert("RGB").crop((0, 0, 60, 40))                       # tile [F0] label corner
+        region = [crop.getpixel((x, y)) for x in range(60) for y in range(40)]
+        assert any(max(px) < 50 for px in region)                            # dark label box
+        assert any(r > 200 and g > 200 and b < 90 for r, g, b in region)     # yellow label text
+    assert fr.contact_sheet([tile]).width == 480
+    with pytest.raises(ValueError):
+        fr.contact_sheet([tile] * 5)
+
+
+async def test_audio_only_then_vision_merge_reuses_transcript(api, settings, tmp_path) -> None:
+    index_path = tmp_path / "media_index.jsonl"
+    only_video = [a for a in assets() if a.kind == "video"]
+    idx = MediaIndexer(settings, api.client, index_path=index_path, dataset_dir=DATASET)
+    rep = await idx.run(only_video, audio_only=True)
+    assert rep.indexed == 1 and not api.chat_bodies and len(api.audio_forms) == 1   # zero vision calls
+    e = load_media_index(index_path).entry(VIDEO)
+    assert e.vision_status == "pending" and e.transcript is not None and not e.frames and not e.degraded
+    assert [f.kind for f in load_media_index(index_path).facts_for(VIDEO)].count("video_transcript") == 4
+    again = await MediaIndexer(settings, api.client, index_path=index_path, dataset_dir=DATASET).run(only_video,
+                                                                                                   audio_only=True)
+    assert again.skipped == 1 and len(api.audio_forms) == 1
+    full = await MediaIndexer(settings, api.client, index_path=index_path, dataset_dir=DATASET).run(only_video)
+    assert full.indexed == 1 and len(api.audio_forms) == 1                   # transcript reused, no 2nd Whisper call
+    merged = load_media_index(index_path).entry(VIDEO)
+    assert merged.vision_status == "described" and merged.transcript == e.transcript and len(merged.frames) == 4
+
+
+def test_legacy_v1_entries_stay_valid_and_preferred_over_pending(tmp_path: Path) -> None:
+    from media.index import MediaIndexEntry, ProbeMeta
+    sha = file_sha256(DATASET / VIDEO)
+    legacy = MediaIndexEntry(media_path=VIDEO, sha256=sha, prompt_version=LEGACY_PROMPT_VERSIONS[0], kind="video",
+                             probe=ProbeMeta(size_bytes=1, duration_ms=10005), indexed_at="2026-12-13T00:00:00+00:00")
+    pending = legacy.model_copy(update={"prompt_version": PROMPT_VERSION, "vision_status": "pending"})
+    path = tmp_path / "idx.jsonl"
+    path.write_text("".join(json.dumps(x.model_dump(mode="json")) + "\n" for x in (legacy, pending)), encoding="utf-8")
+    assert load_media_index(path, dataset_dir=DATASET).entry(VIDEO).prompt_version == LEGACY_PROMPT_VERSIONS[0]
+    raw = json.loads(json.dumps(legacy.model_dump(mode="json")))
+    raw.pop("vision_status")                                                 # a Step 7 line predates the field
+    assert MediaIndexEntry.model_validate(raw).vision_status == "described"

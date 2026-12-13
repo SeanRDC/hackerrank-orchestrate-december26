@@ -86,6 +86,9 @@ class Settings(BaseSettings):
         "extract": "v1", "judge": "v1", "media_vision": "v1", "media_asr": "v1",
     })
 
+    # --- TPD spillover (Step 8) ---------------------------------------------------------------------
+    tpd_spill_fraction: float = Field(default=0.15, ge=0, lt=1)   # skip a model below this share of its TPD
+
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @field_validator("groq_base_url")

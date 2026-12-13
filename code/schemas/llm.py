@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -96,6 +96,59 @@ class MediaFrameOut(StrictModel):
     people: list[str]
     cta_visible: str | None
     description: str = Field(max_length=500)
+
+
+# ------------------------------------------------------------------------- Step 8 per-tier synthesis
+Short = Field(min_length=1, max_length=120)
+
+
+class TierAOut(StrictModel):
+    """Tier A: Python computed everything; the model narrates."""
+    rationale: str = Field(min_length=1, max_length=300)
+
+
+class AnalyzedOut(StrictModel):
+    comparison_id: str = Field(pattern=r"^ab-test_\d+$")
+    varied: list[Annotated[str, Short]] = Field(min_length=1, max_length=4)
+    held_fixed: list[Annotated[str, Short]] = Field(min_length=1, max_length=8)
+    single_change_isolated: bool
+    finding: str = Field(min_length=1, max_length=300)
+
+
+class ProposedOut(StrictModel):
+    arms: list[Annotated[str, Short]] = Field(min_length=2, max_length=2)
+    varied: list[Annotated[str, Short]] = Field(min_length=1, max_length=3)
+    held_fixed: list[Annotated[str, Short]] = Field(min_length=1, max_length=8)
+    decision_rule: str = Field(min_length=1, max_length=300)
+
+
+class TierBOut(StrictModel):
+    rationale: str = Field(min_length=1, max_length=300)
+    analyzed: list[AnalyzedOut] = Field(max_length=4)
+    proposed: ProposedOut | None
+
+
+class CreativeItem(StrictModel):
+    ad_variant_id: AdId | None
+    element: str = Field(min_length=1, max_length=80)
+    proposed_change: str = Field(min_length=1, max_length=240)
+    reference: str | None = Field(max_length=200)
+    reason: str = Field(min_length=1, max_length=240)
+    source_id: SourceId | None
+
+
+class ComplianceJudgement(StrictModel):
+    scope_id: str = Field(pattern=r"^scope_\d+$")
+    ad_variant_id: AdId
+    complies: bool | None
+    supporting_fact_keys: list[str] = Field(max_length=8)
+
+
+class TierCOut(StrictModel):
+    rationale: str = Field(min_length=1, max_length=300)
+    compliance: list[ComplianceJudgement] = Field(max_length=8)
+    creative: list[CreativeItem] = Field(max_length=2)
+    proposed: ProposedOut | None
 
 
 # -------------------------------------------------------------------------------------- schema export
