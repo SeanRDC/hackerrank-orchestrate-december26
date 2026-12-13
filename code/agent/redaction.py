@@ -41,6 +41,13 @@ def register_secret(value: str | None) -> None:
             _secrets.add(value)
 
 
+def contains_registered_secret(text: str) -> bool:
+    """True if any exact registered secret occurs in ``text`` (used to refuse writes that must stay verbatim)."""
+    with _lock:
+        secrets = tuple(_secrets)
+    return any(s in text for s in secrets)
+
+
 def _home_variants() -> list[str]:
     try:
         home = str(Path.home())
