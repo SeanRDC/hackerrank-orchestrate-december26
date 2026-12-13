@@ -95,13 +95,16 @@ class AllocationLine(StrictModel):
     ad_id: AdId
     scope_id: ScopeId
     amount_usd: PosInt                      # whole dollars (D5)
-    binding_constraint: Literal["scope_cap", "ad_limit", "budget", "shared_cap", "block_price", "reservation_price"]
+    binding_constraint: Literal["scope_cap", "ad_limit", "budget", "shared_cap", "block_price", "reservation_price",
+                                "booking_option", "uncapped"]
     delivery_id: DeliveryId
 
 
 class ExperimentQuote(StrictModel):
     """Proposed-test feasibility (§1.3); every field computed, never generated."""
+    label: NonEmptyStr | None = None        # e.g. "standard" / "accelerated" when inventory offers slot options
     arms: PosInt = 2
+    total_cost_usd: Decimal | None = None   # when the quote is a slot total rather than per-arm media
     per_arm_media_usd: Decimal | None = None
     one_time_fees_usd: Decimal = Decimal(0)
     estimated_cost_usd: Decimal | None = None
@@ -114,6 +117,10 @@ class ExperimentQuote(StrictModel):
     result_deadline: date | None = None
     fits_deadline: bool | None = None
     sample_size_per_arm: PosInt | None = None
+    available_per_arm: PosInt | None = None
+    assigned_per_arm_per_day: PosInt | None = None
+    fits_sample: bool | None = None         # sample_size_per_arm <= available_per_arm
+    source_refs: tuple[NonEmptyStr, ...] = ()
 
     @model_validator(mode="after")
     def _consistency(self) -> "ExperimentQuote":
@@ -134,6 +141,13 @@ class ArmFact(StrictModel):
     secondary_value: Decimal | None
     secondary_status: MetricStatus
     meets_limit: bool | None
+    primary_status: MetricStatus = "confirmed"
+    secondary_numerator: NonNegInt | None = None
+    secondary_denominator: NonNegInt | None = None
+    pooled: bool = False
+    settled: bool = True
+    outcome_report_ids: tuple[OutcomeReportId, ...] = ()
+    secondary_report_ids: tuple[SecondaryReportId, ...] = ()
     narrative_changed_element: NonEmptyStr
     narrative_held_fixed: NonEmptyStr
     narrative_assignment: NonEmptyStr
@@ -144,6 +158,52 @@ class ComparisonFact(StrictModel):
     reported_on: date
     arms: tuple[ArmFact, ...] = Field(min_length=2)
     pooled: bool
+    narratives_vary: bool = False
+    single_change_candidate: bool = False
+    multi_change_signals: tuple[NonEmptyStr, ...] = ()
+
+
+class PlacementRuleSet(StrictModel):
+    """Structured constraints parsed from the in-force ad_limits.reason (spec §1.2)."""
+    scope_id: ScopeId
+    ad_id: AdId
+    limit_id: LimitId
+    caption_only: bool = False
+    max_video_seconds: Decimal | None = None
+    max_images: PosInt | None = None
+    crop_top_pct: Decimal | None = None
+    required_cta: NonEmptyStr | None = None
+    required_copy_language: NonEmptyStr | None = None
+    required_cues: tuple[NonEmptyStr, ...] = ()
+    excluded_creative: tuple[NonEmptyStr, ...] = ()
+    unparsed_placement_requirements: tuple[NonEmptyStr, ...] = ()
+
+    @property
+    def has_creative_rules(self) -> bool:
+        return bool(self.caption_only or self.max_video_seconds is not None or self.max_images or self.crop_top_pct
+                    or self.required_cta or self.required_copy_language or self.required_cues
+                    or self.excluded_creative or self.unparsed_placement_requirements)
+
+
+class ComplianceVerdict(StrictModel):
+    """Creative compliance for one (scope, ad) placement; from deterministic checks or Step 7/9 media judgement."""
+    scope_id: ScopeId
+    ad_id: AdId
+    complies: bool | None                   # None = cannot be established (OPEN-7 -> not fundable)
+    checks: tuple[NonEmptyStr, ...] = ()
+    unverified: tuple[NonEmptyStr, ...] = ()
+    source: Literal["deterministic", "media_index", "llm"] = "deterministic"
+
+
+class PeerComparability(StrictModel):
+    delivery_id: DeliveryId
+    ad_id: AdId
+    brand: NonEmptyStr
+    scope_id: ScopeId
+    comparable: bool
+    mismatches: tuple[NonEmptyStr, ...] = ()
+    outcome_report_id: OutcomeReportId | None = None
+    secondary_report_id: SecondaryReportId | None = None
 
 
 class MediaFact(StrictModel):
@@ -172,7 +232,12 @@ class EvidenceBundle(StrictModel):
     rollout: tuple[AllocationLine, ...] = ()
     unallocated_usd: NonNegInt
     test_quote: ExperimentQuote | None = None
+    test_options: tuple[ExperimentQuote, ...] = ()
     comparisons: tuple[ComparisonFact, ...] = ()
+    placement_rules: tuple[PlacementRuleSet, ...] = ()
+    compliance: tuple[ComplianceVerdict, ...] = ()
+    peer_benchmarks: tuple[PeerComparability, ...] = ()
+    supporting_citations: tuple[SourceId, ...] = ()
     segments: tuple[SegmentId, ...] = ()
     media: tuple[MediaFact, ...] = ()
     mandatory_citations: tuple[SourceId, ...] = ()
