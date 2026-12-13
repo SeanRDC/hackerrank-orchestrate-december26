@@ -34,7 +34,11 @@ models:
     reasoning: {param: reasoning_effort, allowed: [none, low, medium, high, default]}
     preview: true             # Groq lists it under Preview Models (OPEN-4)
     max_image_mb: 20
-    limits: {rpm: 30, rpd: 1000, tpm: 6000, tpd: 200000, verified: false}
+    # Live probe 2026-12-13: x-ratelimit-limit-tokens 8000 (TPM), RPD 1000; a 429 body also names an input-token
+    # limit (ITPM) of 7000, admitting ~2,048 tokens per image regardless of size. TPD 200000 CONFIRMED by a 429
+    # body during the Step 7 indexing run ("tokens per day (TPD): Limit 200000"); Groq's TPD count ran well
+    # above the billed usage (198,065 vs 83,392 billed), so treat the local estimate as the honest budget.
+    limits: {rpm: 30, rpd: 1000, tpm: 8000, tpd: 200000, verified: false}
   meta-llama/llama-prompt-guard-2-86m:
     family: llama-guard
     endpoint: chat
@@ -42,8 +46,22 @@ models:
     max_completion_tokens: 8
     capabilities: [classifier]
     preview: true
-    limits: {rpm: 30, rpd: 1000, tpm: 15000, tpd: 500000, verified: false}
+    # Live probe 2026-12-13 headers: RPD 14400, TPM 15000 (RPM/TPD not sent; seeds kept).
+    limits: {rpm: 30, rpd: 14400, tpm: 15000, tpd: 500000, verified: false}
+  meta-llama/llama-prompt-guard-2-22m:           # screen fallback before the heuristic (Step 7)
+    family: llama-guard
+    endpoint: chat
+    context_tokens: 512
+    max_completion_tokens: 8
+    capabilities: [classifier]
+    preview: true
+    limits: {rpm: 30, rpd: 14400, tpm: 15000, tpd: 500000, verified: false}
   whisper-large-v3-turbo:
+    family: whisper
+    endpoint: audio_transcriptions
+    capabilities: [asr, timestamps]
+    limits: {rpm: 20, rpd: 2000, audio_seconds_per_hour: 7200, audio_seconds_per_day: 28800, verified: false}
+  whisper-large-v3:                               # ASR fallback (Step 7)
     family: whisper
     endpoint: audio_transcriptions
     capabilities: [asr, timestamps]
@@ -52,7 +70,7 @@ models:
 # Role -> ordered fallback chain. The first healthy model (breaker closed / half-open probe) is used.
 roles:
   screen:        # untrusted-text screening (§5.3)
-    chain: [meta-llama/llama-prompt-guard-2-86m]
+    chain: [meta-llama/llama-prompt-guard-2-86m, meta-llama/llama-prompt-guard-2-22m]
     on_exhausted: heuristic_screen        # deterministic regex screen + case flag `screen_degraded`
     temperature: 0
     response: text
@@ -98,10 +116,10 @@ roles:
     on_exhausted: index_degraded
     temperature: 0
     response: json_schema
-    max_completion_tokens: 1500
+    max_completion_tokens: 700             # terse JSON for <= 3 frames (output is 5x the input price)
     reasoning_effort: {qwen/qwen3.8-27b: none}
   media_asr:     # one-time offline transcription
-    chain: [whisper-large-v3-turbo]
+    chain: [whisper-large-v3-turbo, whisper-large-v3]
     on_exhausted: index_degraded
     response: verbose_json
 
@@ -117,4 +135,6 @@ pricing:
                           note: "sources disagree: older page $0.075 in / $0.30 out; changelog cites $0.037 cached vs $0.075"}
     qwen/qwen3.8-27b:    {input_per_m: 0.80, cached_input_per_m: null, output_per_m: 4.00, verified: false}
     meta-llama/llama-prompt-guard-2-86m: {input_per_m: 0.04, cached_input_per_m: null, output_per_m: 0.04, verified: false}
-    whisper-large-v3-turbo: {per_audio_hour: 0.04, verified: false}
+    meta-llama/llama-prompt-guard-2-22m: {input_per_m: 0.03, cached_input_per_m: null, output_per_m: 0.03, verified: false}
+    whisper-large-v3-turbo: {per_audio_hour: 0.04, verified: false, note: "Groq bills a 10 s minimum per request"}
+    whisper-large-v3: {per_audio_hour: 0.111, verified: false, note: "Groq bills a 10 s minimum per request"}

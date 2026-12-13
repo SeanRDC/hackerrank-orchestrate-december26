@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -28,7 +27,7 @@ from typing import Any, Iterable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .jsonl import append_jsonl, iter_jsonl
+from .jsonl import append_jsonl, iter_jsonl, repair_jsonl_tail
 from .redaction import contains_registered_secret
 
 HASH_SCHEMA = "ckpt-v1"
@@ -142,39 +141,10 @@ class CheckpointStore:
             raise ValueError(f"invalid run_id {run_id!r}")
         return cls(Path(runs_dir) / run_id / FILENAMES[kind], kind)
 
-    # -- crash recovery ------------------------------------------------------------------------------------
-    def _repair_tail(self) -> int:
-        """Truncate a partial final line (no trailing LF). Returns the number of bytes removed."""
-        if not self.path.exists():
-            return 0
-        size = self.path.stat().st_size
-        if size == 0:
-            return 0
-        with self.path.open("rb+") as fh:
-            fh.seek(-1, os.SEEK_END)
-            if fh.read(1) == b"\n":
-                return 0
-            # scan backwards for the last newline
-            pos, block = size, 1 << 16
-            keep = 0
-            while pos > 0:
-                start = max(0, pos - block)
-                fh.seek(start)
-                chunk = fh.read(pos - start)
-                i = chunk.rfind(b"\n")
-                if i >= 0:
-                    keep = start + i + 1
-                    break
-                pos = start
-            fh.truncate(keep)
-            fh.flush()
-            os.fsync(fh.fileno())
-            return size - keep
-
     def load(self) -> LoadReport:
         """(Re)load from disk. Safe to call on a missing file."""
         rep = LoadReport()
-        rep.truncated_tail_bytes = self._repair_tail()
+        rep.truncated_tail_bytes = repair_jsonl_tail(self.path)
         records: dict[str, CheckpointRecord] = {}
         for raw in iter_jsonl(self.path):
             rep.lines += 1

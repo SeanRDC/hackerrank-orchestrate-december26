@@ -46,7 +46,8 @@ def test_env_overrides_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_routing_matrix(routing) -> None:
     assert routing.account_tier == "free"
     expected = {"openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b",
-                "meta-llama/llama-prompt-guard-2-86m", "whisper-large-v3-turbo"}
+                "meta-llama/llama-prompt-guard-2-86m", "meta-llama/llama-prompt-guard-2-22m",
+                "whisper-large-v3-turbo", "whisper-large-v3"}
     assert set(routing.models) == expected
     assert routing.chain("narrate")[0] == "openai/gpt-oss-20b"
     assert routing.chain("reason")[0] == routing.chain("creative")[0] == "openai/gpt-oss-120b"
@@ -55,6 +56,8 @@ def test_routing_matrix(routing) -> None:
     assert judge.same_family_flag_models == ["openai/gpt-oss-120b"]
     assert routing.pricing.as_of and routing.pricing.source and set(routing.pricing.models) == expected
     assert routing.models["qwen/qwen3.8-27b"].supports("vision")
+    assert routing.chain("screen") == ["meta-llama/llama-prompt-guard-2-86m", "meta-llama/llama-prompt-guard-2-22m"]
+    assert routing.chain("media_asr") == ["whisper-large-v3-turbo", "whisper-large-v3"]
 
 
 # ----------------------------------------------------------------------------------------------- jsonl

@@ -98,6 +98,8 @@ class ScreenEntry(_Rec):
     cached: bool = False
     degraded: bool = False
     matched_patterns: tuple[str, ...] = ()
+    model: str | None = None
+    packed: bool = False
 
 
 class ScreeningSummary(_Rec):

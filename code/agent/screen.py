@@ -7,7 +7,10 @@
   ``<= guard_chunk_tokens`` *estimated* tokens (⌈chars ÷ chars_per_token⌉, the same estimator as the
   limiter) with ``guard_chunk_overlap_tokens`` overlap, preferring sentence, then word boundaries. The
   text's score is the maximum chunk score.
-* **Cache.** Keyed by SHA-256 of the exact text + guard model; in memory and optionally persisted as
+* **Packing.** ``screen_many`` packs short texts into shared windows and drills down to single-text
+  screening only when a window scores at/above ``guard_pack_drill_threshold`` (Step 7).
+* **Fallback.** The ``screen`` role chain is 86m → 22m; only when both fail does the heuristic run.
+* **Cache.** Keyed by SHA-256 of the exact text (the serving guard model is recorded); in memory and optionally persisted as
   ``runs/<run_id>/screen_cache.jsonl`` (hash, score, chunk count — never the text). Only guard results are
   cached: heuristic (degraded) verdicts are recomputed so a later healthy run re-screens them properly.
 * **Degradation.** No client, an open breaker, exhausted quota, transport/5xx failures or an unparseable
@@ -22,7 +25,7 @@ import asyncio
 import hashlib
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Literal, Mapping
@@ -34,6 +37,8 @@ from .jsonl import append_jsonl, iter_jsonl
 from .trace import ScreenEntry, TraceRecorder
 
 GUARD_MODEL = "meta-llama/llama-prompt-guard-2-86m"
+GUARD_MODELS = (GUARD_MODEL, "meta-llama/llama-prompt-guard-2-22m")
+PACK_SEPARATOR = "\n\n-----\n\n"
 SCREEN_ROLE = "screen"
 HEURISTIC_VERSION = "heuristic-v1"
 _SCORE_RE = re.compile(r"^\s*(?:score\s*[:=]\s*)?(\d*\.?\d+(?:e[-+]?\d+)?)\s*$", re.I)
@@ -138,6 +143,8 @@ class ScreenResult:
     degraded: bool
     matched_patterns: tuple[str, ...] = ()
     error: str | None = None
+    model: str | None = None
+    packed: bool = False
 
     @property
     def quarantined(self) -> bool:
@@ -146,7 +153,8 @@ class ScreenResult:
     def entry(self) -> ScreenEntry:
         return ScreenEntry(source=self.source, text_sha256=self.sha256, chunks=self.chunks,
                            max_score=round(self.max_score, 6), verdict=self.verdict, method=self.method,
-                           cached=self.cached, degraded=self.degraded, matched_patterns=self.matched_patterns)
+                           cached=self.cached, degraded=self.degraded, matched_patterns=self.matched_patterns,
+                           model=self.model, packed=self.packed)
 
 
 @dataclass(frozen=True)
@@ -178,21 +186,32 @@ class _Cached:
     score: float
     chunks: int
     chunk_scores: tuple[float, ...]
+    model: str = GUARD_MODEL
+    packed: bool = False
 
 
 # ------------------------------------------------------------------------------------------- screener
 class Screener:
-    """Dedup-cached prompt-guard screen. Safe to share across concurrently processed cases."""
+    """Dedup-cached, window-packing prompt-guard screen. Safe to share across cases of one run.
+
+    ``screen_many`` packs short uncached texts into shared windows (<= ``guard_chunk_tokens`` estimated
+    tokens, members joined by ``PACK_SEPARATOR``). A window scoring below ``guard_pack_drill_threshold``
+    clears every member with the window's score; otherwise each member is drilled down and screened alone.
+    A member the heuristic already flags is never packed (dilution guard). Texts longer than one window use
+    the overlapping chunker. The role chain gives the 22m guard as fallback before the heuristic.
+    """
 
     def __init__(self, settings: Settings, client: GroqClient | None = None, *, cache_path: Path | None = None,
-                 model: str = GUARD_MODEL) -> None:
-        self.s, self.client, self.model = settings, client, model
+                 models: Iterable[str] = GUARD_MODELS) -> None:
+        self.s, self.client = settings, client
+        self.models = tuple(client.routing.chain(SCREEN_ROLE) if client is not None else models)
         self.threshold = settings.guard_threshold
+        self.drill_threshold = min(settings.guard_pack_drill_threshold, settings.guard_threshold)
         self.cache_path = cache_path
         self._cache: dict[str, _Cached] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self.guard_calls = 0
-        self.cache_hits = 0
+        self.stats = {"guard_calls": 0, "cache_hits": 0, "windows": 0, "packed_texts": 0, "drilldowns": 0,
+                      "degraded": 0}
         if cache_path is not None:
             self._load(cache_path)
 
@@ -200,86 +219,183 @@ class Screener:
     def for_run(cls, settings: Settings, run_id: str, client: GroqClient | None = None) -> "Screener":
         return cls(settings, client, cache_path=settings.runs_dir / run_id / "screen_cache.jsonl")
 
-    # -- cache -------------------------------------------------------------------------------------------
-    def _key(self, sha: str) -> str:
-        return f"{self.model}|{sha}"
+    # backwards-compatible counters
+    @property
+    def guard_calls(self) -> int:
+        return self.stats["guard_calls"]
 
+    @property
+    def cache_hits(self) -> int:
+        return self.stats["cache_hits"]
+
+    # -- cache -------------------------------------------------------------------------------------------
     def _load(self, path: Path) -> None:
         for rec in iter_jsonl(path):
             try:
-                if rec.get("model") != self.model or not re.fullmatch(r"[0-9a-f]{64}", str(rec.get("sha256"))):
+                if rec.get("model") not in self.models or not re.fullmatch(r"[0-9a-f]{64}", str(rec.get("sha256"))):
                     continue
                 scores = tuple(float(x) for x in rec["chunk_scores"])
                 score = float(rec["score"])
                 if not scores or not 0.0 <= score <= 1.0 or score != max(scores):
                     continue
-                self._cache[self._key(rec["sha256"])] = _Cached(score, int(rec["chunks"]), scores)
+                self._cache[rec["sha256"]] = _Cached(score, int(rec["chunks"]), scores, rec["model"],
+                                                     bool(rec.get("packed", False)))
             except (KeyError, TypeError, ValueError):
                 continue  # a malformed cache line is simply re-screened
 
     def _store(self, sha: str, entry: _Cached) -> None:
-        self._cache[self._key(sha)] = entry
+        self._cache[sha] = entry
         if self.cache_path is not None:
             append_jsonl(self.cache_path, {
-                "sha256": sha, "model": self.model, "score": entry.score, "chunks": entry.chunks,
-                "chunk_scores": list(entry.chunk_scores),
+                "sha256": sha, "model": entry.model, "score": entry.score, "chunks": entry.chunks,
+                "chunk_scores": list(entry.chunk_scores), "packed": entry.packed,
                 "screened_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
 
     def cached_score(self, text: str) -> float | None:
-        hit = self._cache.get(self._key(text_sha256(text)))
+        hit = self._cache.get(text_sha256(text))
         return None if hit is None else hit.score
 
-    # -- screening -----------------------------------------------------------------------------------------
+    # -- primitives ----------------------------------------------------------------------------------------
     def chunks(self, text: str) -> list[str]:
         return chunk_text(text, max_tokens=self.s.guard_chunk_tokens, overlap_tokens=self.s.guard_chunk_overlap_tokens,
                           chars_per_token=self.s.chars_per_token)
 
+    def _tokens(self, text: str) -> int:
+        return estimate_tokens(text, self.s.chars_per_token)
+
     def _verdict(self, score: float) -> Literal["ALLOW", "QUARANTINE"]:
         return "QUARANTINE" if score >= self.threshold else "ALLOW"
 
+    def _hit(self, sha: str, source: str, hit: _Cached) -> ScreenResult:
+        self.stats["cache_hits"] += 1
+        return ScreenResult(sha, source, hit.chunks, hit.chunk_scores, hit.score, self._verdict(hit.score), "guard",
+                            cached=True, degraded=False, model=hit.model, packed=hit.packed)
+
     def _heuristic(self, sha: str, source: str, text: str, chunks: int, error: str | None) -> ScreenResult:
+        self.stats["degraded"] += 1
         score, hits = heuristic_score(text)
         return ScreenResult(sha256=sha, source=source, chunks=chunks, chunk_scores=(score,) if chunks else (),
                             max_score=score, verdict=self._verdict(score), method="heuristic", cached=False,
                             degraded=True, matched_patterns=hits, error=error)
 
+    async def _guard(self, text: str, case_id: str | None) -> tuple[float, str]:
+        """One guard call; raises GroqError/ValueError on failure (AuthError propagates to the caller)."""
+        assert self.client is not None
+        self.stats["guard_calls"] += 1
+        res = await self.client.chat(SCREEN_ROLE, [{"role": "user", "content": text}], case_id=case_id, stage="screen")
+        return parse_guard_score(res.content), res.model
+
+    # -- single text -----------------------------------------------------------------------------------------
     async def screen(self, text: str, source: str, *, case_id: str | None = None) -> ScreenResult:
         sha = text_sha256(text)
         if not text.strip():
             return ScreenResult(sha, source, 0, (), 0.0, "ALLOW", "guard", cached=False, degraded=False)
         lock = self._locks.setdefault(sha, asyncio.Lock())
         async with lock:                 # concurrent cases with the same text wait for one guard pass
-            hit = self._cache.get(self._key(sha))
+            hit = self._cache.get(sha)
             if hit is not None:
-                self.cache_hits += 1
-                return ScreenResult(sha, source, hit.chunks, hit.chunk_scores, hit.score, self._verdict(hit.score),
-                                    "guard", cached=True, degraded=False)
+                return self._hit(sha, source, hit)
             chunks = self.chunks(text)
             if self.client is None:
                 return self._heuristic(sha, source, text, len(chunks), "no guard client")
             scores: list[float] = []
+            models: list[str] = []
             try:
                 for chunk in chunks:
-                    self.guard_calls += 1
-                    res = await self.client.chat(SCREEN_ROLE, [{"role": "user", "content": chunk}],
-                                                 case_id=case_id, stage="screen")
-                    scores.append(parse_guard_score(res.content))
+                    score, model = await self._guard(chunk, case_id)
+                    scores.append(score)
+                    models.append(model)
             except AuthError:
                 raise
             except (GroqError, ValueError) as exc:
                 return self._heuristic(sha, source, text, len(chunks), f"{type(exc).__name__}")
-            entry = _Cached(max(scores), len(chunks), tuple(scores))
+            entry = _Cached(max(scores), len(chunks), tuple(scores), models[scores.index(max(scores))], False)
             self._store(sha, entry)
             return ScreenResult(sha, source, entry.chunks, entry.chunk_scores, entry.score, self._verdict(entry.score),
-                                "guard", cached=False, degraded=False)
+                                "guard", cached=False, degraded=False, model=entry.model)
+
+    # -- many texts, packed -----------------------------------------------------------------------------------
+    def pack(self, texts: Iterable[str]) -> list[list[str]]:
+        """Greedy, order-preserving packing of short texts into windows within the chunk budget."""
+        budget = self.s.guard_chunk_tokens
+        sep = self._tokens(PACK_SEPARATOR)
+        windows: list[list[str]] = []
+        cur: list[str] = []
+        used = 0
+        for t in texts:
+            n = self._tokens(t)
+            add = n + (sep if cur else 0)
+            if cur and used + add > budget:
+                windows.append(cur)
+                cur, used, add = [], 0, n
+            cur.append(t)
+            used += add
+        if cur:
+            windows.append(cur)
+        return windows
+
+    async def screen_many(self, texts: Mapping[str, str], *, case_id: str | None = None) -> dict[str, ScreenResult]:
+        """Screen labelled texts with deduplication and window packing; returns label -> result."""
+        by_sha: dict[str, str] = {}
+        labels: dict[str, list[str]] = {}
+        for label in sorted(texts):
+            t = texts[label]
+            sha = text_sha256(t)
+            by_sha.setdefault(sha, t)
+            labels.setdefault(sha, []).append(label)
+        results: dict[str, ScreenResult] = {}           # sha -> result (source = first label)
+        packable: list[str] = []
+        solo: list[str] = []
+        for sha, t in by_sha.items():
+            if not t.strip() or sha in self._cache or self.client is None:
+                solo.append(sha)
+            elif self._tokens(t) > self.s.guard_chunk_tokens - self._tokens(PACK_SEPARATOR) or heuristic_score(t)[0] > 0:
+                solo.append(sha)
+            else:
+                packable.append(sha)
+        for sha in solo:
+            results[sha] = await self.screen(by_sha[sha], labels[sha][0], case_id=case_id)
+        windows = self.pack([by_sha[s] for s in packable])
+        sha_of = {by_sha[s]: s for s in packable}
+        for members in windows:
+            if len(members) == 1:
+                s = sha_of[members[0]]
+                results[s] = await self.screen(members[0], labels[s][0], case_id=case_id)
+                continue
+            self.stats["windows"] += 1
+            try:
+                score, model = await self._guard(PACK_SEPARATOR.join(members), case_id)
+            except AuthError:
+                raise
+            except (GroqError, ValueError) as exc:
+                for m in members:
+                    s = sha_of[m]
+                    results[s] = self._heuristic(s, labels[s][0], m, 1, f"{type(exc).__name__}")
+                continue
+            if score >= self.drill_threshold:
+                self.stats["drilldowns"] += 1
+                for m in members:
+                    s = sha_of[m]
+                    results[s] = await self.screen(m, labels[s][0], case_id=case_id)
+                continue
+            for m in members:
+                s = sha_of[m]
+                entry = _Cached(score, 1, (score,), model, True)
+                self._store(s, entry)
+                self.stats["packed_texts"] += 1
+                results[s] = ScreenResult(s, labels[s][0], 1, (score,), score, self._verdict(score), "guard",
+                                          cached=False, degraded=False, model=model, packed=True)
+        out: dict[str, ScreenResult] = {}
+        for sha, r in results.items():
+            for label in labels[sha]:
+                out[label] = r if label == r.source else replace(r, source=label)
+        return out
 
     async def screen_case(self, texts: Mapping[str, str], *, case_id: str | None = None,
                           recorder: TraceRecorder | None = None) -> CaseScreening:
-        """Screen every labelled text of one case (sequentially: the per-model limiter allows 1 in flight)."""
-        results = []
-        for source in sorted(texts):
-            results.append(await self.screen(texts[source], source, case_id=case_id))
-        out = CaseScreening(tuple(results))
+        """Screen every labelled text of one case (packed; sequential, the guard limiter allows 1 in flight)."""
+        res = await self.screen_many(texts, case_id=case_id)
+        out = CaseScreening(tuple(res[k] for k in sorted(res)))
         if recorder is not None:
             recorder.record_screening(r.entry() for r in out.results)
         return out

@@ -153,6 +153,11 @@ class GroqClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
+    @property
+    def http(self) -> httpx.AsyncClient:
+        """The authenticated transport, for non-chat endpoints (audio) that reuse limiter/breaker/ledger."""
+        return self._http
+
     # -- breakers ---------------------------------------------------------------------------------------
     def breaker(self, model: str, endpoint: str = "chat") -> CircuitBreaker:
         key = (model, endpoint)

@@ -7,8 +7,8 @@
     python code/main.py index-media [--rebuild]
     python code/main.py usage --run-id RUN
 
-Step 3 provides the parser and the wiring points only; each command reports that its stage is not
-implemented yet and exits with status 2, so nothing can silently produce an incomplete output.csv.
+`index-media` is implemented (Step 7, media/index.py). Every other command still reports that its stage is
+not implemented yet and exits with status 2, so nothing can silently produce an incomplete output.csv.
 """
 from __future__ import annotations
 
@@ -43,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     idx = sub.add_parser("index-media", help="build code/media/media_index.jsonl")
     idx.add_argument("--rebuild", action="store_true", help="ignore cached entries and re-index every asset")
+    idx.add_argument("--retry-degraded", action="store_true", help="re-index entries marked degraded")
+    idx.add_argument("--limit", type=int, default=None, help="index at most N new assets (dev)")
+    idx.add_argument("--only", nargs="*", default=None, help="restrict to these media paths (media/<brand>/<file>)")
+    idx.add_argument("--tpd-from-server", action="store_true",
+                     help="ignore the unverified local TPD seeds; let Groq's 429 decide (resume-safe)")
 
     usage = sub.add_parser("usage", help="write evaluation/usage_report.md for a run")
     usage.add_argument("--run-id", type=str, required=True)
@@ -59,6 +64,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.command == "index-media":
+        from media.index import cli
+        return cli(args)
     stage = {"run": "Steps 4-7 (repository, engine, agent, verifier)", "resume": "Step 6 (checkpointing)",
              "evaluate": "Step 8 (evaluator)", "index-media": "the media step", "usage": "Step 8 (reports)"}
     print(f"`{args.command}` is not implemented yet; it lands in {stage[args.command]}.", file=sys.stderr)

@@ -33,6 +33,32 @@ def append_jsonl(path: Path, record: dict[str, Any], *, scrub: bool = True) -> N
             os.fsync(fh.fileno())
 
 
+def repair_jsonl_tail(path: Path) -> int:
+    """Truncate a partial final line (crash mid-write) so the next append starts on a fresh line.
+
+    Returns the number of bytes removed (0 if the file is missing, empty or already ends with LF)."""
+    if not path.exists() or path.stat().st_size == 0:
+        return 0
+    with _lock_for(path), path.open("rb+") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        fh.seek(-1, os.SEEK_END)
+        if fh.read(1) == b"\n":
+            return 0
+        pos, keep = size, 0
+        while pos > 0:
+            start = max(0, pos - (1 << 16))
+            fh.seek(start)
+            i = fh.read(pos - start).rfind(b"\n")
+            if i >= 0:
+                keep = start + i + 1
+                break
+            pos = start
+        fh.truncate(keep)
+        fh.flush()
+        os.fsync(fh.fileno())
+        return size - keep
+
+
 def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
     """Yield records; a truncated *final* line (crash mid-write) is skipped, corruption elsewhere raises."""
     if not path.exists():

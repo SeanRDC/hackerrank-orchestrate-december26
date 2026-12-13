@@ -68,12 +68,17 @@ class Settings(BaseSettings):
 
     # --- token estimation (§4.1) ---------------------------------------------------------------------
     chars_per_token: float = Field(default=3.5, gt=0)
-    image_token_allowance: int = Field(default=1600, ge=0)
+    # Groq admits a vision request against ITPM with ~2,048 tokens per image regardless of resolution (live 429
+    # bodies 2026-12-13: 3 frames + prompt = 6,490 requested); billing is lower (~880 per 360x640 frame).
+    image_token_allowance: int = Field(default=2048, ge=0)
 
     # --- prompt guard (§5.3) -------------------------------------------------------------------------
     guard_chunk_tokens: int = Field(default=350, ge=32, le=480)
     guard_chunk_overlap_tokens: int = Field(default=50, ge=0, le=200)
     guard_threshold: float = Field(default=0.5, gt=0, lt=1)
+    # A packed window (several short texts) at/above this score is drilled down text by text. Kept below the
+    # quarantine threshold because packing can dilute one malicious member's score.
+    guard_pack_drill_threshold: float = Field(default=0.25, gt=0, lt=1)
 
     # --- versions (part of every checkpoint input_hash) ----------------------------------------------
     prompt_versions: dict[str, str] = Field(default_factory=lambda: {

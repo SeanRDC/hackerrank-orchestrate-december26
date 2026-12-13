@@ -205,6 +205,10 @@ class Repository:
         return sorted(self._select("ads", [("campaign_id", "=", campaign_id), ("ad_source", "=", source)]),
                       key=lambda a: vis.id_key(a.ad_id))
 
+    def all_ads(self) -> list[Ad]:
+        """Every ad (campaign and peer); used by the one-time media indexer to map files to ads."""
+        return sorted(self._select("ads"), key=lambda a: vis.id_key(a.ad_id))
+
     def client_scopes(self, case_id: str) -> list[CaseScope]:
         return sorted(self._select("case_scopes", [("case_id", "=", case_id)]), key=lambda s: vis.id_key(s.scope_id))
 
