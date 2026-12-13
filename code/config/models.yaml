@@ -1,6 +1,7 @@
 # Model routing matrix (docs/architecture_spec.md §2.2, §2.4, §4). Loaded by agent/routing.py.
 # Slugs MUST be verified on the account with `python code/tools/probe_models.py` (GET /openai/v1/models)
-# before any quota-consuming run (OPEN-4). Groq docs mention both qwen/qwen3.8-27b and qwen/qwen3.6-27b.
+# before any quota-consuming run (OPEN-4). VERIFIED 2026-12-13 on the Free-Tier account: all five slugs below
+# are active; qwen/qwen3.6-27b does not exist there (qwen/qwen3.8-27b is correct).
 schema_version: 1
 provider: groq
 account_tier: free            # OPEN-2: Free Tier only, no Batch / Flex

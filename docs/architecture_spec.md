@@ -296,6 +296,13 @@ Facts verified on 2026-12-12:
 Step 3 MUST re-verify the live model list and per-model limits from `GET /openai/v1/models` and the
 response headers, and must not hard-code limits.
 
+**Verified on the account, 2026-12-13** (`code/tools/probe_models.py`, `GET /openai/v1/models`, Free Tier). All
+five configured slugs are active: `openai/gpt-oss-20b` (ctx 131,072, max completion 65,536),
+`openai/gpt-oss-120b` (131,072 / 65,536), `qwen/qwen3.8-27b` (131,072 / 16,384), `meta-llama/llama-prompt-guard-2-86m`
+(512 / 512) and `whisper-large-v3-turbo`. `qwen/qwen3.6-27b` is **not** listed, so `qwen3.8` is the correct slug. Also
+available but unused: `openai/gpt-oss-safeguard-20b`, `meta-llama/llama-prompt-guard-2-22m`, `whisper-large-v3`,
+`allam-2-7b`, `canopylabs/orpheus-*`.
+
 ### 2.3 Request parameter extraction (neuro-symbolic boundary)
 
 Question and `reason` parameters are extracted by **versioned regex templates first**. Template targets:
