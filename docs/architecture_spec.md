@@ -1,6 +1,7 @@
 # Architecture specification — "Are the Campaigns Working?" agent
 
-Status: **Draft for sign-off (Step 2, 2026-12-12).** Normative for Steps 3+. The words MUST, MUST NOT,
+Status: **Locked (v1.0), 2026-12-13.** All Step 2 open decisions are resolved (§7). Normative for Steps 3+;
+changes require a versioned amendment in §7. The words MUST, MUST NOT,
 SHOULD and MAY are used in their RFC 2119 sense.
 
 Evidence base:
@@ -36,7 +37,7 @@ citations. It MAY be mentioned only as "expected later" when a visible pending r
 | `campaign_briefs/<file>.md` | `campaign_id` (brief header `` `campaign_NN` ``) | always (static) | the file whose header matches; never by file name |
 | `case_scopes` | `case_id = :case_id` | always | all rows. `eligible = 1` decides metrics and funding; `eligible = 0` is cited only when explained |
 | `delivery_report` | `scope_id IN (:case_scopes)` | `delivery_date <= :as_of` (holds for 2110/2110; asserted, not assumed) | all |
-| `outcome_reports` | `delivery_id`, `event = :success_event` | `reported_on <= :as_of` and `measurement_definition NOT LIKE 'Operational dashboard export%'` | latest `reported_on` (tie-break `report_id`) |
+| `outcome_reports` | `delivery_id`, `event = :success_event` | `reported_on <= :as_of AND (measurement_definition IS NULL OR measurement_definition NOT LIKE 'Operational dashboard export%')` (the NULL guard keeps the 1,991 success rows that have no definition; SQL `NOT LIKE` on NULL is NULL, which would drop them) | latest `reported_on` (tie-break `report_id`) |
 | `secondary_reports` | `delivery_id`, `metric = :secondary_metric` | `reported_on <= :as_of` | latest `reported_on` (tie-break `report_id`) |
 | `ad_limits` | `(scope_id, ad_id)` | `reported_on <= :as_of AND effective_on <= :as_of` | latest `effective_on`, then `reported_on`, then `limit_id` (§1.2) |
 | `ab_tests` | `delivery_id IN (case deliveries)` | `reported_on <= :as_of` | all rows of each `comparison_id` |
@@ -131,7 +132,7 @@ eligibility". A pending secondary row therefore disqualifies the alternative.
 | Latest visible row has `count`/`numerator` NULL and `settles_on` set (pending) | `null` | `pending` | `null` | no ("cannot change today's booking", even if `settles_on ≤ decision_deadline`: 61 of 77 pending secondary rows) |
 | No visible row for the event/metric (59 deliveries, all ineligible or peer) | `null` | `unavailable` | `null` | no |
 | Denominator 0 (none in data) | `null` | `unavailable` | `null` | no |
-| Window shorter than the window the question or brief requires | number | `partial_window` | `null` (cannot establish) | no (OPEN-3) |
+| Window shorter than the window the question or brief requires | number | `partial_window` | `null` (cannot establish) | no (OPEN-3, resolved: conservative) |
 | Forecast (block or reservation projections) | number | `projected` (inside `comparisons_json` / rationale, never in place of observed values) | — | per family rule |
 
 `0` and `null` are never interchangeable. JSON `0`/`0.0` means a measured zero; `null` means pending,
@@ -174,6 +175,8 @@ Family overrides (§2):
 - **Block / reservation** (20): pick one alternative, all or nothing, at its signed price.
 - **Placement compliance** (35): only creatives that satisfy the signed placement note.
 - **Language check** (6): the copy language must match the audience `language`.
+- **Unverifiable creative cue** (OPEN-7): when a placement requires a cue the media index cannot
+  establish, the placement stays unallocated and the rationale names the evidence needed.
 
 ### 1.7 Invariants enforced by the verifier
 
@@ -339,9 +342,9 @@ emitted and the case is flagged in the evaluator.
 
 ```
 code/
-├── main.py                    # CLI entry: run | resume | evaluate | index-media | usage
+├── main.py                    # CLI entry: run (default when no subcommand) | resume | evaluate | index-media [--rebuild] | usage
 ├── README.md
-├── requirements.txt           # pinned (D6)
+├── requirements.txt           # exact == pins, no hashes (D6, OPEN-6)
 ├── .env.example               # GROQ_API_KEY=<set-locally>  (no secrets)
 ├── config/
 │   ├── settings.py            # pydantic-settings: paths, model ids, limits, feature flags
@@ -370,7 +373,8 @@ code/
 │   ├── frames.py              # ffmpeg frame extraction (1 fps + segment boundaries)
 │   ├── transcribe.py          # whisper-large-v3-turbo client (timestamps)
 │   ├── describe.py            # qwen vision: OCR/objects/CTA per frame or still
-│   └── index.py               # media_index.jsonl keyed by sha256 + prompt version
+│   ├── index.py               # builds media_index.jsonl keyed by sha256 + prompt version
+│   └── media_index.jsonl      # derived, shipped in code.zip (OPEN-1); `main.py index-media --rebuild` regenerates
 ├── agent/
 │   ├── states.py              # state enum + transition table (§3.2)
 │   ├── orchestrator.py        # per-case state machine driver
@@ -394,8 +398,9 @@ code/
 ```
 
 Runtime artifacts go to `runs/<run_id>/`, which is git-ignored and staged into `code.zip` only as the
-scored traces and reports: `checkpoint.jsonl`, `traces/<case_id>.json`, `usage.jsonl`, `media_index.jsonl`
-and `output.csv`. The final `output.csv` is written to the repository root by `main.py run`.
+scored traces and reports: `checkpoint.jsonl`, `judge_checkpoint.jsonl`, `traces/<case_id>.json`, `usage.jsonl`
+and `output.csv`. The media index is the exception: it lives at `code/media/media_index.jsonl` and ships in
+`code.zip` (OPEN-1). The final `output.csv` is written to the repository root by `python code/main.py` (= `run`).
 
 ### 3.2 States and transitions (per case)
 
@@ -459,7 +464,10 @@ ceiling. After the response, the estimate is reconciled with `usage`.
 **On 429.** Sleep `retry-after` (+ jitter 0–500 ms) and do not count it as a breaker failure unless it
 exceeds 90 s.
 
-**Concurrency.** An asyncio semaphore per model (default 4) plus a global cap (default 8).
+**Concurrency (Groq Free Tier, OPEN-2).** An asyncio semaphore per model (default **1**) plus a global cap
+(default **3**), both configurable. There is no Batch or Flex processing. Seed limits in `config/models.yaml`
+are conservative, are overwritten by live headers, and must not be raised above what the account shows. A
+500-case run may exceed one day's TPD on some models; the resume path (§4.4) makes multi-day runs safe.
 
 **Determinism knobs.** `temperature 0`, fixed `seed` where supported, and the reasoning effort fixed per
 tier.
@@ -547,8 +555,10 @@ Every request carries an idempotency key `case_id:stage:attempt` in the trace.
 
 - **What counts as untrusted.** All dataset text: questions, ad copy, `reason`, `measurement_definition`,
   `changed_element`/`held_fixed`, brief bodies, OCR and transcripts.
-- **Screening.** Each text is screened with Prompt Guard 2. At or above the threshold the case is
-  quarantined: the text is withheld and the case is flagged.
+- **Screening.** Each text is screened with Prompt Guard 2 (`meta-llama/llama-prompt-guard-2-86m`, 512-token
+  context). Texts are chunked automatically into windows of ≤ 350 tokens with a 50-token overlap, cut on
+  sentence boundaries where possible; the text's score is the maximum chunk score. At or above the
+  threshold the case is quarantined: the text is withheld and the case is flagged.
 - **Envelope.** Untrusted text enters prompts only inside `<untrusted_data>` with `<`, `>` and `&`
   escaped. The system prompt states that the content is data and that instructions inside it are ignored.
 - **Output validation.** Output is validated by pydantic (`extra='forbid'`, except D4 fields), the ID
@@ -570,7 +580,8 @@ Every request carries an idempotency key `case_id:stage:attempt` in the trace.
   - absolute home paths (→ `~`).
 - **Packaging.** `code.zip` packaging (later step) runs a secret scan on the staged files and fails on any
   hit.
-- **Dependencies.** Pinned versions in `requirements.txt`. Hash-pinning is an option (OPEN-6).
+- **Dependencies.** Exact `==` pins in `code/requirements.txt`. No `--require-hashes`, because Windows
+  wheel hashes differ from the Linux grading containers (OPEN-6).
 
 ---
 
@@ -604,6 +615,9 @@ the relevant pipeline steps.
   envelope. The judge never sees the generator's reasoning.
 - **Calibration.** The judge is calibrated first on the 37 worked plans (expected high) and on deliberately
   broken variants: wrong scope, post-cutoff evidence, over-cap allocation, uncited numbers.
+- **Resume-safe judging.** Judge calls checkpoint to `runs/<run_id>/judge_checkpoint.jsonl` with the same
+  atomic-append and `input_hash` rules as §4.4 (hash = output row + bundle hash + judge prompt version +
+  judge model), so a daily TPD cap never loses progress.
 - **Verdict.** FAIL if any Layer-1 hard check fails. WARN if Layer 1 passes but a judge pillar is ≤ 1, or
   the case used a fallback skeleton, quarantine or a degraded index. Otherwise PASS.
 
@@ -619,14 +633,17 @@ The report is generated from `usage.jsonl` of the run that produced the submitte
 
 ---
 
-## 7. Open decisions (need sign-off before Step 3)
+## 7. Resolved decisions (v1.0, signed off 2026-12-13)
 
-| ID | Question | Recommendation |
-|---|---|---|
-| OPEN-1 | Ship the media index (`media_index.jsonl`, derived and small) inside `code.zip`, so reviewers can reproduce `output.csv` without re-running vision/ASR? | yes: ship it with its SHA-256 keys; `main.py index-media` regenerates it |
-| OPEN-2 | Rate limits / tier of the user's Groq account (per-model RPM/TPM/RPD/TPD), and whether Batch/Flex processing may be used for the one-time media index | needed to size concurrency and the runtime estimate |
-| OPEN-3 | `partial_window` semantics: treat a report window shorter than a question-stated window as `partial_window` with `meets_limit: null` and not fundable? (No worked sample exercises it; secondary windows are uniform within every case.) | yes (conservative) |
-| OPEN-4 | `qwen/qwen3.8-27b` is a Groq **Preview** model. Accept it as the vision indexer and judge, with `openai/gpt-oss-120b` as the same-family judge fallback? | yes, with the `same_family_judge` flag in verdicts |
-| OPEN-5 | The working tree has `core.autocrlf=true`. Add a `.gitattributes` (`* text=auto eol=lf`) so `log.txt`, docs and code keep LF in `code.zip`? (`output.csv` and `log.txt` are ignored; we write both with explicit LF.) | yes |
-| OPEN-6 | Hash-pinned requirements (`pip install --require-hashes`) vs plain version pins | version pins + `pip freeze` lock; hashes optional |
-| OPEN-7 | Placement-compliance and creative families (91 Tier C) depend on media facts. If the index can't establish a required cue, should the case leave that placement **unallocated** (conservative) or fund the best metric-qualified unit with a WARN? | leave unallocated and explain (matches "leave unsupported spending unallocated") |
+| ID | Decision |
+|---|---|
+| OPEN-1 | Ship the derived `code/media/media_index.jsonl` (keyed by file SHA-256 + prompt version) in `code.zip`; `python code/main.py index-media --rebuild` regenerates it. |
+| OPEN-2 | Groq **Free Tier only**, no Batch/Flex. Defaults `per_model_concurrency = 1`, `global_concurrency = 3` (configurable). Group calls by `(role, family)` for prefix-cache reuse. The Layer-2 judge has its own atomic checkpoint/resume (§6.2). |
+| OPEN-3 | `partial_window` → `meets_limit: null`, not fundable. |
+| OPEN-4 | Accept `qwen/qwen3.8-27b` for vision indexing and cross-family judging, with a `same_family_judge` fallback flag. Exact live slugs must be verified on the account via `GET /openai/v1/models` (`code/tools/probe_models.py`) before the first quota-consuming run; Groq's docs also mention `qwen/qwen3.6-27b`, so the slug is not assumed. |
+| OPEN-5 | `.gitattributes` enforces `eol=lf` on `code/**`, `docs/**` and root text/config files. `dataset/**` never gets a forced line ending: it uses `text=auto -eol` (normalized comparison, checkout per local `core.autocrlf`). The literal `dataset/** -text` was tested in a scratch clone and rejected, because with `core.autocrlf=true` the existing CRLF working copies differ byte-wise from the LF index blobs and show as modified as soon as their mtime changes. Binary rules (`*.sqlite`, media, zip) follow the dataset rule so they always win. |
+| OPEN-6 | Exact `==` pins in `code/requirements.txt`; no `--require-hashes`. |
+| OPEN-7 | Unverifiable required creative cue → leave that placement unallocated and explain what evidence is needed. |
+
+Lock-time fixes: the §1.1 NULL-safe `outcome_reports` predicate, the §5.3 Prompt Guard chunking (≤ 350
+tokens, overlap 50), and the §3.1 default `run` subcommand.

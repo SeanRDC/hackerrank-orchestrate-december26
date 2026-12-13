@@ -1,0 +1,33 @@
+# Exact pins (docs/architecture_spec.md §7 OPEN-6): `==` only, no --require-hashes (Windows wheel hashes
+# differ from Linux grading containers). Python 3.14. Install: python -m pip install -r code/requirements.txt
+# Stdlib covers csv / sqlite3 / decimal / json / asyncio; ffmpeg + ffprobe are system binaries (media step).
+
+# --- runtime -------------------------------------------------------------------------------------------
+httpx==0.29.0              # Groq transport (direct, header-driven rate limiting; no vendor SDK retries)
+tenacity==9.2.1            # bounded exponential backoff with full jitter
+pydantic==2.14.4           # strict schemas
+pydantic-settings==2.16.4  # typed settings + .env loading
+python-dotenv==1.2.4       # .env backend for pydantic-settings
+PyYAML==6.0.4              # config/models.yaml
+pillow==13.0.0             # image re-encode / metadata strip before vision calls (media step)
+
+# --- transitive runtime (locked) -------------------------------------------------------------------------
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+h11==0.16.0
+httpcore==1.0.9
+idna==3.22
+pydantic_core==2.50.5
+typing_extensions==4.16.0
+typing-inspection==0.4.5
+
+# --- test ------------------------------------------------------------------------------------------------
+pytest==9.2.0
+pytest-asyncio==1.5.0
+respx==0.23.1              # httpx mocking: zero live token burn in tests
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+colorama==0.4.6; sys_platform == "win32"

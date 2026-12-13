@@ -1,0 +1,18 @@
+# Line-ending policy (docs/architecture_spec.md §7 OPEN-5).
+# Authored text (code/**, docs/**, root text/config) is stored and checked out with LF regardless of
+# core.autocrlf, so code.zip, docs and configs stay LF on Windows.
+* text=auto eol=lf
+
+# Kickoff dataset: never force a line ending. Comparison is normalized (so a CRLF working copy produced by
+# core.autocrlf=true can never show as modified), and checkouts follow the local core.autocrlf, so no
+# dataset file is ever rewritten. Verified: `dataset/** -text` instead marks CRLF working copies as modified
+# as soon as their mtime changes.
+dataset/** text=auto -eol
+
+# Binary assets (after the dataset rule so they always win): no conversion, no textual diff.
+*.sqlite binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.mp4 binary
+*.zip binary

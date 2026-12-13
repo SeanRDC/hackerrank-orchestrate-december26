@@ -8,6 +8,7 @@
 /code.zip
 /output.csv
 /submission-stage/
+/runs/
 
 # Secrets / local configuration
 .env
