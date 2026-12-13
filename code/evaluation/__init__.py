@@ -1,1 +1,1 @@
-"""Dual-layer evaluator (later step). Generated reports live beside this package."""
+"""Dual-layer evaluator (spec §6): deterministic Layer 1 on every case, LLM rubric Layer 2 on a sample."""

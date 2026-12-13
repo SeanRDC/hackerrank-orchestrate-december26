@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from data.visibility import id_key
 from schemas.evidence import EvidenceBundle, MediaFact
-from schemas.llm import TierAOut, TierBOut, TierCOut
+from schemas.llm import TierAOut, TierBOut, TierCOut, wire_schema
 
 from .redaction import redact_text
 
@@ -29,9 +29,12 @@ PROMPT_DIR = Path(__file__).resolve().parents[1] / "config" / "prompts"
 ROLE_OF_TIER = {"A": "narrate", "B": "reason", "C": "creative"}
 SCHEMA_OF_TIER: Mapping[str, type[BaseModel]] = {"A": TierAOut, "B": TierBOut, "C": TierCOut}
 WITHHELD = "[withheld: failed screening]"
+SMALL_COUNTS = frozenset({"0", "1", "2", "3"})       # "2 arms", "1 change": counting words, not metric claims
 TEST_RE = re.compile(r"\b(?:test|experiment|a/b|split)\b", re.I)
-MAX_MEDIA_LINES = 16
+MAX_MEDIA_LINES = 8
 MAX_LINE = 140
+MAX_MEDIA_LINE = 100
+MAX_SEGMENTS = 4
 
 
 def _read(name: str) -> str:
@@ -95,7 +98,7 @@ class PromptPack:
     def est_tokens(self, chars_per_token: float = 3.5) -> dict[str, int]:
         sys_t = len(system_prompt(self.tier)) / chars_per_token
         usr_t = len(self.user_text()) / chars_per_token
-        sch_t = len(compact(self.schema.model_json_schema())) / chars_per_token
+        sch_t = len(compact(wire_schema(self.schema))) / chars_per_token
         return {"system": round(sys_t), "user": round(usr_t), "schema": round(sch_t)}
 
 
@@ -114,7 +117,8 @@ def _metric_row(m) -> list[Any]:
 
 def build_pack(bundle: EvidenceBundle, *, question_allowed: bool = True, allowed_text: Mapping[str, bool] | None = None,
                media: Mapping[str, Sequence[MediaFact]] | None = None, ads: Mapping[str, Any] | None = None,
-               segments: Mapping[str, Any] | None = None, tier: str | None = None) -> PromptPack:
+               segments: Mapping[str, Any] | None = None, tier: str | None = None,
+               scopes: Mapping[str, Any] | None = None) -> PromptPack:
     """Compact per-case facts. ``allowed_text[label]`` False ⇒ that untrusted text is withheld."""
     tier = tier or bundle.triage.tier
     req = bundle.request
@@ -128,24 +132,42 @@ def build_pack(bundle: EvidenceBundle, *, question_allowed: bool = True, allowed
         "q": question,
         "plan": [[x.scope_id, x.ad_id, x.amount_usd, x.binding_constraint] for x in bundle.rollout],
         "unallocated": bundle.unallocated_usd,
+        "allocated": sum(x.amount_usd for x in bundle.rollout),
+        "metric_columns": ["scope", "ad", "spend_usd", "outcomes", req.objective, f"{req.secondary_metric}_pct",
+                           "meets_limit"],
         "metrics": [_metric_row(m) for m in bundle.metrics][:14],
     }
-    excluded = [f.removeprefix("excluded:") for f in bundle.flags if f.startswith("excluded:")]
+    excluded = [f.removeprefix("excluded:") for f in bundle.flags if f.startswith("excluded:")
+                and not (tier == "C" and "awaiting creative verification" in f)]   # implied by placements_to_judge
     if excluded:
         facts["excluded"] = [_clip(e, 110) for e in excluded[:8]]
+    if scopes:                                   # place names, so the model never guesses which scope is where
+        used = list(dict.fromkeys([*(x.scope_id for x in bundle.rollout), *(m.scope_id for m in bundle.metrics)]))
+        facts["scope_labels"] = {sid: _clip(" ".join(p for p in (scopes[sid].region or scopes[sid].country,
+                                                                    scopes[sid].audience, scopes[sid].platform) if p), 60)
+                                 for sid in used[:10] if sid in scopes}
     caps = {k.removeprefix("scope_cap."): _num(v) for k, v in bundle.facts.items() if k.startswith("scope_cap.")}
     if caps:
         facts["scope_caps"] = caps
     if bundle.comparisons or tier in ("B", "C"):
         if bundle.comparisons:
-            facts["comparisons"] = [{
-                "id": c.comparison_id, "single_change_candidate": c.single_change_candidate,
-                "arms": [{"arm": a.arm_id, "ads": list(a.ad_ids), "spend": _num(a.spend_usd), "n": a.qualifying_outcomes,
-                          "primary": _num(a.primary_value), "secondary": _num(a.secondary_value),
-                          "secondary_status": a.secondary_status, "meets": a.meets_limit, "settled": a.settled,
-                          "changed": _clip(a.narrative_changed_element, 160) if ok(f"ab:{c.comparison_id}") else WITHHELD,
-                          "held_fixed": _clip(a.narrative_held_fixed, 160) if ok(f"ab:{c.comparison_id}") else WITHHELD}
-                         for a in c.arms]} for c in bundle.comparisons[:3]]
+            from .render import narrative_lists       # parsed from the templated narratives (Step 9)
+            comps = []
+            for c in bundle.comparisons[:3]:
+                entry: dict[str, Any] = {
+                    "id": c.comparison_id, "single_change_isolated": c.single_change_candidate,
+                    "arms": [{"arm": a.arm_id, "ads": list(a.ad_ids), "spend_usd": _num(a.spend_usd),
+                              "outcomes": a.qualifying_outcomes, req.objective: _num(a.primary_value),
+                              "secondary_pct": _num(a.secondary_value), "secondary_status": a.secondary_status,
+                              "meets_limit": a.meets_limit, "settled": a.settled} for a in c.arms]}
+                if tier != "C":                          # Tier C does not write A/B analyses: numbers only
+                    if ok(f"ab:{c.comparison_id}"):
+                        varied, held = narrative_lists(c)
+                        entry["varied"], entry["held_fixed"] = varied, held
+                    else:
+                        entry["varied"] = entry["held_fixed"] = WITHHELD
+                comps.append(entry)
+            facts["comparisons"] = comps
         q = bundle.test_quote
         if q is not None:
             facts["test"] = {k: _num(v) if not hasattr(v, "isoformat") else v.isoformat() for k, v in {
@@ -153,6 +175,9 @@ def build_pack(bundle: EvidenceBundle, *, question_allowed: bool = True, allowed
                 "fits_budget": q.fits_budget, "start": q.start_date, "result_date": q.result_date,
                 "result_deadline": q.result_deadline, "fits_deadline": q.fits_deadline,
                 "sample_per_arm": q.sample_size_per_arm, "available_per_arm": q.available_per_arm}.items() if v is not None}
+            if q.estimated_cost_usd is not None and q.available_for_test_usd is not None:
+                gap = q.estimated_cost_usd - q.available_for_test_usd
+                facts["test"]["shortfall" if gap > 0 else "spare"] = _num(abs(gap))
         if wants_test(req.question, bundle):
             facts["wants_test"] = True
     pack = PromptPack(tier=tier, role=ROLE_OF_TIER[tier], schema=SCHEMA_OF_TIER[tier], facts=facts)
@@ -166,12 +191,19 @@ def _add_media(pack: PromptPack, bundle: EvidenceBundle, media: Mapping[str, Seq
     judge = [v for v in bundle.compliance if v.complies is None]
     rules = {(r.scope_id, r.ad_id): r for r in bundle.placement_rules}
     if judge:
-        pack.facts["placements_to_judge"] = [{
-            "scope": v.scope_id, "ad": v.ad_id, "unverified": [_clip(u, 100) for u in v.unverified][:4],
-            "checks_passed": [_clip(c, 60) for c in v.checks][:4],
-            **({"requirements": [_clip(x, 100) for x in rules[(v.scope_id, v.ad_id)].unparsed_placement_requirements][:3]}
-               if (v.scope_id, v.ad_id) in rules and rules[(v.scope_id, v.ad_id)].unparsed_placement_requirements else {})}
-            for v in judge[:6]]
+        cue_sets: dict[tuple[str, ...], str] = {}
+        rows = []
+        for v in judge[:6]:
+            r = rules.get((v.scope_id, v.ad_id))
+            cues = tuple(_clip(u, 100) for u in v.unverified[:4]) + tuple(
+                _clip(x, 100) for x in (r.unparsed_placement_requirements[:2] if r else ()))
+            ref = cue_sets.setdefault(cues, f"c{len(cue_sets) + 1}")
+            row = {"scope": v.scope_id, "ad": v.ad_id, "cues": ref}
+            if v.checks:
+                row["passed"] = [_clip(c, 60) for c in v.checks[:3]]
+            rows.append(row)
+        pack.facts["cue_sets"] = {ref: list(cues) for cues, ref in cue_sets.items()}
+        pack.facts["placements_to_judge"] = rows
     order: list[str] = []
     for ad in [*(v.ad_id for v in judge), *(x.ad_id for x in bundle.rollout), *(c.ad_id for c in bundle.candidates)]:
         if ad not in order:
@@ -187,24 +219,42 @@ def _add_media(pack: PromptPack, bundle: EvidenceBundle, media: Mapping[str, Seq
         pack.facts["ads"] = ad_info
     lines: dict[str, str] = {}
     n = 0
-    per_ad = max(3, MAX_MEDIA_LINES // max(1, len(order)))
+    per_ad = max(2, MAX_MEDIA_LINES // max(1, len(order)))
     for a in order:
-        for f in list(media.get(a, ()))[:per_ad]:
+        for f in _relevant_media(media.get(a, ()))[:per_ad]:
             if n >= MAX_MEDIA_LINES:
                 break
             n += 1
             key = f"m{n}"
             pack.media_keys[key] = f
             pack.media_ad[key] = a
-            when = "" if f.start_ms is None else f" {_mmss(f.start_ms)}" + (
+            when = "" if f.start_ms is None or f.kind == "video_meta" else " " + _mmss(f.start_ms) + (
                 f"-{_mmss(f.end_ms)}" if f.end_ms not in (None, f.start_ms) else "")
-            body = " | ".join(x for x in (f.text and f"text: {f.text}", f.description and f"seen: {f.description}") if x)
-            lines[key] = _clip(f"{a} {f.kind}{when} {redact_text(body)}", MAX_LINE)
+            body = f.text or f.description
+            if f.kind == "video_transcript":
+                body = f'says "{f.text}"'
+            lines[key] = _clip(f"{a}{when} {redact_text(body)}", MAX_MEDIA_LINE)
     if lines:
         pack.facts["media"] = lines
-    segs = {sid: s for sid, s in segments.items()}
-    if segs:
-        pack.facts["segments"] = dict(sorted(segs.items(), key=lambda kv: id_key(kv[0]))[:8])
+    if segments:
+        pack.facts["segments"] = dict(sorted(segments.items(), key=lambda kv: id_key(kv[0]))[:MAX_SEGMENTS])
+
+
+def _relevant_media(facts: Sequence[MediaFact]) -> list[MediaFact]:
+    """Dense, case-relevant media facts: frames with on-screen text first, then spoken lines, then stills/meta.
+    Duplicate texts and no-speech transcript segments are dropped."""
+    seen: set[str] = set()
+    ranked: list[tuple[int, int, MediaFact]] = []
+    for i, f in enumerate(facts):
+        if f.kind == "video_transcript" and (f.description == "likely no speech" or not any(c.isalnum() for c in f.text)):
+            continue
+        body = " ".join((f.text or f.description).split()).casefold()
+        if not body or body in seen:
+            continue
+        seen.add(body)
+        rank = {"video_frame": 0 if f.text else 2, "video_transcript": 1, "image": 0, "video_meta": 3}[f.kind]
+        ranked.append((rank, i, f))
+    return [f for _, _, f in sorted(ranked, key=lambda t: (t[0], t[1]))]
 
 
 def _mmss(ms: int | None) -> str:
@@ -224,7 +274,7 @@ def allowed_numbers(pack: PromptPack, extra: Iterable[str] = ()) -> set[str]:
     raw = compact(pack.facts) + " " + " ".join(extra)
     raw = re.sub(r"\b(?:case|campaign|scope|delivery|ad|ad-limit|outcome-report|secondary-report|ab-test|arm|"
                  r"video-segment)_\d+\b", " ", raw)
-    return {canon(n) for n in numbers_in(raw)}
+    return {canon(n) for n in numbers_in(raw)} | SMALL_COUNTS
 
 
 def canon(n: str) -> str:

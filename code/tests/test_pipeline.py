@@ -59,8 +59,8 @@ def good_answer(schema: str, facts: dict[str, Any]) -> dict[str, Any]:
         f" {facts['unallocated']} dollars stay unallocated."
     if schema == "TierAOut":
         return {"rationale": rationale}
-    analyzed = [{"comparison_id": c["id"], "varied": [c["arms"][0]["changed"][:60]],
-                 "held_fixed": [c["arms"][0]["held_fixed"][:60]], "single_change_isolated": False,
+    analyzed = [] if schema != "TierBOut" else [{"comparison_id": c["id"], "varied": c["varied"], "held_fixed": c["held_fixed"],
+                 "single_change_isolated": c["single_change_isolated"],
                  "finding": f"{c['arms'][0]['arm']} and {c['arms'][1]['arm']} were compared."}
                 for c in facts.get("comparisons", [])]
     proposed = ({"arms": ["current", "variant"], "varied": ["opening scene"], "held_fixed": ["audience", "offer"],
@@ -335,6 +335,14 @@ def test_prime_tpd_from_ledgers(live, settings) -> None:
     spent = prime_tpd_from_ledgers(live.client, settings.runs_dir, now=now)
     assert spent == {"openai/gpt-oss-20b": 4000}
     assert live.client.limiter.tpd_remaining_fraction("openai/gpt-oss-20b") == pytest.approx(1 - 4000 / 200_000)
+    vision = [{"ts": (now - timedelta(minutes=30)).isoformat(), "model": "qwen/qwen3.8-27b", "stage": "media_vision:x",
+               "total_tokens": 80_000, "cached_tokens": 0}]
+    (settings.runs_dir / "media_index_usage.jsonl").write_text("".join(json.dumps(x) + "\n" for x in vision),
+                                                               encoding="utf-8")
+    spent = prime_tpd_from_ledgers(live.client, settings.runs_dir, now=now)
+    assert spent["qwen/qwen3.8-27b"] == 192_000                            # 2.4x vision admission factor
+    assert live.client.breaker("qwen/qwen3.8-27b").state.value == "open"    # < 5% left: pre-opened, no 429 burned
+    assert live.client.breaker("openai/gpt-oss-20b").state.value == "closed"
 
 
 # =========================================================================================== CSV + resume

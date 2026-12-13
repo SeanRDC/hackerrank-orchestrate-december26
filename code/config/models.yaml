@@ -75,27 +75,41 @@ roles:
     temperature: 0
     response: text
     max_completion_tokens: 8
-  narrate:       # Tier A: deterministic decision, LLM narrates (Step 8 budget: 300 out, low effort)
+  narrate:       # Tier A: deterministic decision, LLM narrates (Step 9: 450 out ceiling, low effort)
     chain: [openai/gpt-oss-20b, openai/gpt-oss-120b, qwen/qwen3.8-27b]
     on_exhausted: deterministic_template
     temperature: 0
     response: json_schema
-    max_completion_tokens: 300
+    max_completion_tokens: 450
     reasoning_effort: {openai/gpt-oss-20b: low, openai/gpt-oss-120b: low, qwen/qwen3.8-27b: none}
-  reason:        # Tier B: comparison / test reasoning over deterministic facts (650 out, low effort)
+  reason:        # Tier B: comparison / test reasoning over deterministic facts (800 out ceiling, low effort)
     chain: [openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b]
     on_exhausted: deterministic_skeleton
     temperature: 0
     response: json_schema
-    max_completion_tokens: 650
+    max_completion_tokens: 800
     reasoning_effort: {openai/gpt-oss-120b: low, openai/gpt-oss-20b: low, qwen/qwen3.8-27b: none}
-  creative:      # Tier C: creative / compliance judgement over pre-indexed media facts (750 out, low effort)
+  creative:      # Tier C: creative / compliance judgement over pre-indexed media facts (900 out ceiling, low effort)
     chain: [openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b]
     on_exhausted: deterministic_skeleton
     temperature: 0
     response: json_schema
-    max_completion_tokens: 750
+    max_completion_tokens: 900
     reasoning_effort: {openai/gpt-oss-120b: low, openai/gpt-oss-20b: low, qwen/qwen3.8-27b: none}
+  reason_alt:    # Tier B, 20b-first twin: the orchestrator alternates B/C cases across both gpt-oss buckets
+    chain: [openai/gpt-oss-20b, openai/gpt-oss-120b, qwen/qwen3.8-27b]
+    on_exhausted: deterministic_skeleton
+    temperature: 0
+    response: json_schema
+    max_completion_tokens: 800
+    reasoning_effort: {openai/gpt-oss-20b: low, openai/gpt-oss-120b: low, qwen/qwen3.8-27b: none}
+  creative_alt:  # Tier C, 20b-first twin
+    chain: [openai/gpt-oss-20b, openai/gpt-oss-120b, qwen/qwen3.8-27b]
+    on_exhausted: deterministic_skeleton
+    temperature: 0
+    response: json_schema
+    max_completion_tokens: 900
+    reasoning_effort: {openai/gpt-oss-20b: low, openai/gpt-oss-120b: low, qwen/qwen3.8-27b: none}
   extract:       # residual constraint extraction (§2.3)
     chain: [openai/gpt-oss-20b]
     on_exhausted: flag_case

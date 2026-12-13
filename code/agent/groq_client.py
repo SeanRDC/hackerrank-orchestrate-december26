@@ -323,7 +323,8 @@ class GroqClient:
                     br.record_failure("schema")
                     self._ledger(ctx, model, total_attempts, "schema_invalid", http_status=200,
                                  latency_ms=latency_ms, usage=usage, request_id=request_id,
-                                 error=f"{exc.error_count()} validation errors")
+                                 error=f"{exc.error_count()} validation errors: " + "; ".join(
+                                     f"{'.'.join(str(x) for x in e['loc'])}:{e['type']}" for e in exc.errors()[:4]))
                     if schema_retries < self.s.schema_retry_same_model and br.state is BreakerState.CLOSED:
                         schema_retries += 1
                         continue

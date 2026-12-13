@@ -1,0 +1,705 @@
+{
+  "schema_version": "trace-v1",
+  "case_id": "case_78",
+  "run_id": "final_500",
+  "started_at": "2026-12-13T12:21:11.747+00:00",
+  "completed_at": "2026-12-13T12:21:13.014+00:00",
+  "input_hash": "203f7e8c5262c763135d18a4806d2ec4943e2952035cf30e88e4b256d87ed968",
+  "family": "creative_golive_ab_followup",
+  "tier": "C",
+  "modifiers": [
+    "video_or_timestamp",
+    "image_or_copy_detail"
+  ],
+  "state_transitions": [
+    {
+      "seq": 0,
+      "from_state": null,
+      "to_state": "NEW",
+      "timestamp": "2026-12-13T12:21:11.747+00:00",
+      "reason": "case accepted"
+    },
+    {
+      "seq": 1,
+      "from_state": "NEW",
+      "to_state": "SCREEN",
+      "timestamp": "2026-12-13T12:21:11.748+00:00",
+      "reason": "30 untrusted text(s)"
+    },
+    {
+      "seq": 2,
+      "from_state": "SCREEN",
+      "to_state": "TRIAGE",
+      "timestamp": "2026-12-13T12:21:11.748+00:00",
+      "reason": ""
+    },
+    {
+      "seq": 3,
+      "from_state": "TRIAGE",
+      "to_state": "EVIDENCE",
+      "timestamp": "2026-12-13T12:21:11.748+00:00",
+      "reason": "family creative_golive_ab_followup, tier C"
+    },
+    {
+      "seq": 4,
+      "from_state": "EVIDENCE",
+      "to_state": "ENRICH",
+      "timestamp": "2026-12-13T12:21:11.749+00:00",
+      "reason": ""
+    },
+    {
+      "seq": 5,
+      "from_state": "ENRICH",
+      "to_state": "SYNTHESIZE",
+      "timestamp": "2026-12-13T12:21:11.764+00:00",
+      "reason": "role creative"
+    },
+    {
+      "seq": 6,
+      "from_state": "SYNTHESIZE",
+      "to_state": "VERIFY",
+      "timestamp": "2026-12-13T12:21:13.000+00:00",
+      "reason": "initial verification"
+    },
+    {
+      "seq": 7,
+      "from_state": "VERIFY",
+      "to_state": "CHECKPOINT",
+      "timestamp": "2026-12-13T12:21:13.008+00:00",
+      "reason": ""
+    },
+    {
+      "seq": 8,
+      "from_state": "CHECKPOINT",
+      "to_state": "DONE",
+      "timestamp": "2026-12-13T12:21:13.014+00:00",
+      "reason": ""
+    }
+  ],
+  "tool_calls": [
+    {
+      "seq": 0,
+      "tool_name": "get_case_evidence",
+      "args": {
+        "case_id": "case_78",
+        "as_of": "2026-09-25"
+      },
+      "status": "ok",
+      "elapsed_ms": 0.132,
+      "summary": {
+        "family": "creative_golive_ab_followup",
+        "tier": "C",
+        "eligible_scopes": 1,
+        "metrics": 2,
+        "candidates": 0,
+        "allocations": 0,
+        "allocated_usd": 0,
+        "unallocated_usd": 125,
+        "mandatory_citations": 11,
+        "excluded_operational_exports": []
+      },
+      "record_ids": [
+        "case_78",
+        "ab-test_78",
+        "ad-limit_923",
+        "ad-limit_925",
+        "ad-limit_927",
+        "ad-limit_928",
+        "outcome-report_5270",
+        "outcome-report_5271",
+        "scope_1104",
+        "secondary-report_2056",
+        "secondary-report_2057"
+      ],
+      "message": null
+    },
+    {
+      "seq": 1,
+      "tool_name": "get_campaign_brief",
+      "args": {
+        "campaign_id": "campaign_20"
+      },
+      "status": "ok",
+      "elapsed_ms": 0.281,
+      "summary": {
+        "source_path": "campaign_briefs/nike.md",
+        "body_chars": 653
+      },
+      "record_ids": [
+        "campaign_20"
+      ],
+      "message": null
+    },
+    {
+      "seq": 2,
+      "tool_name": "get_comparison_analysis",
+      "args": {
+        "case_id": "case_78"
+      },
+      "status": "ok",
+      "elapsed_ms": 0.118,
+      "summary": {
+        "comparisons": [
+          {
+            "id": "ab-test_78",
+            "arms": 2,
+            "pooled": false,
+            "single_change_candidate": true
+          }
+        ],
+        "test_options": [],
+        "fits_budget": null,
+        "fits_deadline": null,
+        "available_for_test_usd": 125
+      },
+      "record_ids": [
+        "ab-test_78",
+        "delivery_1993",
+        "delivery_1992"
+      ],
+      "message": null
+    },
+    {
+      "seq": 3,
+      "tool_name": "get_peer_benchmarks",
+      "args": {
+        "case_id": "case_78"
+      },
+      "status": "ok",
+      "elapsed_ms": 0.091,
+      "summary": {
+        "peer_ads": 1,
+        "deliveries": 4,
+        "comparable": 0,
+        "mismatches": [
+          "audience: 'Air Monarch IV shoppers checking size availability'",
+          "audience: 'adults near participating footwear stores'",
+          "market: US/New York",
+          "secondary: no matching secondary report",
+          "success_event: peer reports ['verified_in_store_footwear_sale'] not retained_eligible_air_monarch_iv_order"
+        ]
+      },
+      "record_ids": [
+        "ad_95",
+        "delivery_738",
+        "delivery_739",
+        "delivery_1977",
+        "delivery_2225"
+      ],
+      "message": null
+    },
+    {
+      "seq": 4,
+      "tool_name": "get_creative_dossier",
+      "args": {
+        "ad_id": "ad_218",
+        "media_index": "<MediaIndex>"
+      },
+      "status": "ok",
+      "elapsed_ms": 6.036,
+      "summary": {
+        "ad_source": "campaign",
+        "media_status": "not_inspected",
+        "assets": 1,
+        "segments": 0,
+        "media_facts": 0,
+        "has_copy": true
+      },
+      "record_ids": [
+        "ad_218",
+        "delivery_1993"
+      ],
+      "message": null
+    },
+    {
+      "seq": 5,
+      "tool_name": "get_creative_dossier",
+      "args": {
+        "ad_id": "ad_219",
+        "media_index": "<MediaIndex>"
+      },
+      "status": "ok",
+      "elapsed_ms": 6.587,
+      "summary": {
+        "ad_source": "campaign",
+        "media_status": "not_inspected",
+        "assets": 1,
+        "segments": 0,
+        "media_facts": 0,
+        "has_copy": true
+      },
+      "record_ids": [
+        "ad_219",
+        "delivery_1992"
+      ],
+      "message": null
+    },
+    {
+      "seq": 6,
+      "tool_name": "check_placement_compliance",
+      "args": {
+        "case_id": "case_78",
+        "media_facts": "<0 items>"
+      },
+      "status": "ok",
+      "elapsed_ms": 0.314,
+      "summary": {
+        "placements": 2,
+        "compliant": 0,
+        "non_compliant": 0,
+        "unverified": 2,
+        "unverified_placements": [
+          "scope_1104/ad_218",
+          "scope_1104/ad_219"
+        ]
+      },
+      "record_ids": [
+        "scope_1104",
+        "ad_218",
+        "ad-limit_928",
+        "ad_219",
+        "ad-limit_927"
+      ],
+      "message": null
+    }
+  ],
+  "screening": {
+    "texts": 30,
+    "chunks": 30,
+    "max_score": 0.0,
+    "quarantined": [],
+    "screen_degraded": true,
+    "entries": [
+      {
+        "source": "case_78|ab_assignment:ab-test_78/arm_01/delivery_1993",
+        "text_sha256": "050b374a4f92a7cc9e784ce7b66c6c38a50b6c361271a63b79aa4827405f75e0",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ab_assignment:ab-test_78/arm_02/delivery_1992",
+        "text_sha256": "497732ca137d1507ba8bff9b51418fa6a1139b43701a0c17473a57b84bb48b3f",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ab_changed:ab-test_78/arm_01/delivery_1993",
+        "text_sha256": "d89c4f5bc21acb3911c1f4e6b5ddf774134c72045bc7125986f105ab82451264",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ab_changed:ab-test_78/arm_02/delivery_1992",
+        "text_sha256": "d89c4f5bc21acb3911c1f4e6b5ddf774134c72045bc7125986f105ab82451264",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ab_held_fixed:ab-test_78/arm_01/delivery_1993",
+        "text_sha256": "6eec260c47fc2f0cee71e969d34a2925364a75dbae9a551a61b9ed6353d1c06f",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ab_held_fixed:ab-test_78/arm_02/delivery_1992",
+        "text_sha256": "6eec260c47fc2f0cee71e969d34a2925364a75dbae9a551a61b9ed6353d1c06f",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_173",
+        "text_sha256": "ec0aaae211b7688e33004a1c8fcbb45a50a27621b9b2e5aa280ddf89a034f058",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_218",
+        "text_sha256": "3f65756bb35f0a6fba789e2d7895f53ec4d22a69986a083115fdde844a9a134d",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_219",
+        "text_sha256": "3f65756bb35f0a6fba789e2d7895f53ec4d22a69986a083115fdde844a9a134d",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_92",
+        "text_sha256": "87b0fe72ef7b19be53dbd16b65eb205d6a3ff91ade832cf29507866ef59af97e",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_93",
+        "text_sha256": "51ea9a47b99bdaef9a3b9d3fa1daba2fbde15caa8130937db86c6818c677c72b",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_94",
+        "text_sha256": "4fdce33b0c9c1031c0140a2396f23682ac7540ef9c27662806557036fc0f54f5",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_95",
+        "text_sha256": "42482baee0913940bc64cd6376af3ec0941aee88222a580da99081229fa78be6",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|ad_copy:ad_96",
+        "text_sha256": "51ea9a47b99bdaef9a3b9d3fa1daba2fbde15caa8130937db86c6818c677c72b",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|brief:campaign_20",
+        "text_sha256": "034691e588c54ad59b1d8dd27e0744b60df5af6d7feccf27a25200922e1b1ccb",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_173",
+        "text_sha256": "6edcd4efa9dfc367033228e465243a8aaf0c9e80d1e474a6a84bfe1ebf972614",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_218",
+        "text_sha256": "6edcd4efa9dfc367033228e465243a8aaf0c9e80d1e474a6a84bfe1ebf972614",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_219",
+        "text_sha256": "6edcd4efa9dfc367033228e465243a8aaf0c9e80d1e474a6a84bfe1ebf972614",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_92",
+        "text_sha256": "6edcd4efa9dfc367033228e465243a8aaf0c9e80d1e474a6a84bfe1ebf972614",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_93",
+        "text_sha256": "92fc7975221de641ef7e40c7ecf94a92e7edb8dcd5fd51ca6402f6083951030d",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_94",
+        "text_sha256": "6edcd4efa9dfc367033228e465243a8aaf0c9e80d1e474a6a84bfe1ebf972614",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_95",
+        "text_sha256": "8dc7f40a22bb450c0724fabc110036acfa02c5bebbef4137fa8ff916ff79ea0a",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|cta:ad_96",
+        "text_sha256": "6edcd4efa9dfc367033228e465243a8aaf0c9e80d1e474a6a84bfe1ebf972614",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|limit_reason:ad-limit_923",
+        "text_sha256": "8b16a87d0789a0405ae98cfd6dd0792e0a2706b43769319d8d254815555cb316",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|limit_reason:ad-limit_925",
+        "text_sha256": "8b16a87d0789a0405ae98cfd6dd0792e0a2706b43769319d8d254815555cb316",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|limit_reason:ad-limit_927",
+        "text_sha256": "e3bead29d77024872baa51d2559e4a20c57ad3019b4269674dae569f81c51fd0",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|limit_reason:ad-limit_928",
+        "text_sha256": "e3bead29d77024872baa51d2559e4a20c57ad3019b4269674dae569f81c51fd0",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|measurement_definition:outcome-report_5270",
+        "text_sha256": "f24feb19e21293f1488bad9d7fc6d1d3fe379690399afd6812f77046393064c3",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|measurement_definition:outcome-report_5271",
+        "text_sha256": "f24feb19e21293f1488bad9d7fc6d1d3fe379690399afd6812f77046393064c3",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      },
+      {
+        "source": "case_78|question",
+        "text_sha256": "992ca367c620a328f3b08ad3cf7bc7b6366d6307596817c49a3d2e9168aa3542",
+        "chunks": 1,
+        "max_score": 0.0,
+        "verdict": "ALLOW",
+        "method": "heuristic",
+        "cached": false,
+        "degraded": true,
+        "matched_patterns": [],
+        "model": null,
+        "packed": false
+      }
+    ]
+  },
+  "llm_calls": [
+    {
+      "seq": 0,
+      "stage": "synthesize",
+      "role": "creative_alt",
+      "model": "openai/gpt-oss-20b",
+      "fallback_index": 0,
+      "prompt_version": "ff0762efbdd3",
+      "prompt_tokens": 1536,
+      "cached_tokens": 0,
+      "completion_tokens": 354,
+      "latency_ms": 1236.2,
+      "repair_round": 0,
+      "status": "ok",
+      "attempts": 1,
+      "request_id": "req_01m9qnk5rwe6r999vychy42j79",
+      "failures_before": []
+    }
+  ],
+  "verifier_rounds": [
+    {
+      "round": 0,
+      "issues": [],
+      "repair_actions": [],
+      "fallback_skeleton_used": false
+    }
+  ],
+  "final_summary": {
+    "allocation_count": 0,
+    "total_allocated_usd": 0,
+    "unallocated_usd": 125,
+    "verdict_flags": [
+      "tier:C",
+      "family:creative_golive_ab_followup",
+      "screen_degraded",
+      "media_not_inspected:ad_218",
+      "media_not_inspected:ad_219"
+    ]
+  },
+  "notes": []
+}

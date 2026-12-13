@@ -211,22 +211,36 @@ def synthesis_checks(synth, bundle: EvidenceBundle, *, allowed_nums: set[str], a
         if a.single_change_isolated and not c.single_change_candidate:
             issues.append(Issue("isolation", f + ".single_change_isolated",
                                 "the narratives do not state a single change; set false"))
+        if not a.varied or not a.held_fixed:
+            issues.append(Issue("empty_list", f, "varied and held_fixed each need at least one phrase"))
         for kind, items in (("varied", a.varied), ("held_fixed", a.held_fixed)):
             ungrounded = [x for x in items if not grounded(x, corpus)]
             if ungrounded:
                 issues.append(Issue("ungrounded_phrase", f"{f}.{kind}", f"not backed by the arm narratives: {ungrounded[:3]}"))
         issues += text_checks(f + ".finding", a.finding, allowed_nums, allowed_ids, max_len=300)
+        if len(a.varied) > 4 or len(a.held_fixed) > 8:
+            issues.append(Issue("too_many_items", f, "at most 4 varied and 8 held_fixed items"))
+        for x in [*a.varied, *a.held_fixed]:
+            if len(x) > 120:
+                issues.append(Issue("too_long", f, f"list item over 120 characters: {x[:40]}…"))
     if synth.proposed is not None:
         p = synth.proposed
         issues += text_checks("proposed.decision_rule", p.decision_rule, allowed_nums, allowed_ids, max_len=300)
+        if len(p.arms) != 2 or not p.varied or not p.held_fixed:
+            issues.append(Issue("proposed_shape", "proposed", "needs exactly 2 arms and at least one varied and one "
+                                                              "held_fixed phrase"))
+        if len(p.varied) > 3 or len(p.held_fixed) > 8:
+            issues.append(Issue("too_many_items", "proposed", "at most 3 varied and 8 held_fixed items"))
         for i, x in enumerate([*p.arms, *p.varied, *p.held_fixed]):
             issues += text_checks(f"proposed.text[{i}]", x, allowed_nums, allowed_ids)
     durations_ms = durations_ms or {}
     seg_ids = set(bundle.segments)
+    if len(synth.creative) > 2:
+        issues.append(Issue("too_many_items", "creative", f"{len(synth.creative)} recommendations (max 2)"))
     for i, c in enumerate(synth.creative):
         f = f"creative[{i}]"
-        for name in ("element", "proposed_change", "reason"):
-            issues += text_checks(f"{f}.{name}", getattr(c, name), allowed_nums, allowed_ids)
+        for name, cap in (("element", 80), ("proposed_change", 240), ("reason", 240)):
+            issues += text_checks(f"{f}.{name}", getattr(c, name), allowed_nums, allowed_ids, max_len=cap)
         if c.ad_variant_id is not None and c.ad_variant_id not in allowed_ids:
             issues.append(Issue("unknown_id", f + ".ad_variant_id", f"{c.ad_variant_id} is not an ad of this case"))
         if c.source_id is not None and c.source_id not in allowed_ids | seg_ids:

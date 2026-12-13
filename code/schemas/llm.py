@@ -99,41 +99,41 @@ class MediaFrameOut(StrictModel):
 
 
 # ------------------------------------------------------------------------- Step 8 per-tier synthesis
-Short = Field(min_length=1, max_length=120)
+Short = Field(min_length=1, max_length=240)      # generous: rules.py enforces the real caps (repairable)
 
 
 class TierAOut(StrictModel):
     """Tier A: Python computed everything; the model narrates."""
-    rationale: str = Field(min_length=1, max_length=300)
+    rationale: str = Field(min_length=1, max_length=900)
 
 
 class AnalyzedOut(StrictModel):
-    comparison_id: str = Field(pattern=r"^ab-test_\d+$")
-    varied: list[Annotated[str, Short]] = Field(min_length=1, max_length=4)
-    held_fixed: list[Annotated[str, Short]] = Field(min_length=1, max_length=8)
+    comparison_id: str = Field(max_length=40)          # unknown / malformed ids are verifier issues (repairable)
+    varied: list[Annotated[str, Short]] = Field(max_length=8)
+    held_fixed: list[Annotated[str, Short]] = Field(max_length=12)
     single_change_isolated: bool
-    finding: str = Field(min_length=1, max_length=300)
+    finding: str = Field(min_length=1, max_length=900)
 
 
 class ProposedOut(StrictModel):
-    arms: list[Annotated[str, Short]] = Field(min_length=2, max_length=2)
-    varied: list[Annotated[str, Short]] = Field(min_length=1, max_length=3)
-    held_fixed: list[Annotated[str, Short]] = Field(min_length=1, max_length=8)
-    decision_rule: str = Field(min_length=1, max_length=300)
+    arms: list[Annotated[str, Short]] = Field(max_length=4)         # exact counts are verifier issues (repairable)
+    varied: list[Annotated[str, Short]] = Field(max_length=8)
+    held_fixed: list[Annotated[str, Short]] = Field(max_length=12)
+    decision_rule: str = Field(min_length=1, max_length=900)
 
 
 class TierBOut(StrictModel):
-    rationale: str = Field(min_length=1, max_length=300)
+    rationale: str = Field(min_length=1, max_length=900)
     analyzed: list[AnalyzedOut] = Field(max_length=4)
     proposed: ProposedOut | None
 
 
 class CreativeItem(StrictModel):
     ad_variant_id: AdId | None
-    element: str = Field(min_length=1, max_length=80)
-    proposed_change: str = Field(min_length=1, max_length=240)
-    reference: str | None = Field(max_length=200)
-    reason: str = Field(min_length=1, max_length=240)
+    element: str = Field(min_length=1, max_length=200)
+    proposed_change: str = Field(min_length=1, max_length=500)
+    reference: str | None = Field(max_length=400)
+    reason: str = Field(min_length=1, max_length=500)
     source_id: SourceId | None
 
 
@@ -145,9 +145,9 @@ class ComplianceJudgement(StrictModel):
 
 
 class TierCOut(StrictModel):
-    rationale: str = Field(min_length=1, max_length=300)
-    compliance: list[ComplianceJudgement] = Field(max_length=8)
-    creative: list[CreativeItem] = Field(max_length=2)
+    rationale: str = Field(min_length=1, max_length=900)
+    compliance: list[ComplianceJudgement] = Field(max_length=16)
+    creative: list[CreativeItem] = Field(max_length=6)
     proposed: ProposedOut | None
 
 
@@ -181,6 +181,25 @@ def strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
     return _strictify(_inline_refs(raw, defs))
 
 
+# Constraint keywords enforced locally by Pydantic after parsing; sending them only costs prompt tokens (Step 9).
+WIRE_DROP = frozenset({"maxLength", "minLength", "maxItems", "minItems", "pattern", "minimum", "maximum",
+                       "exclusiveMinimum", "exclusiveMaximum"})
+
+
+def _lean(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _lean(v) for k, v in node.items() if k not in WIRE_DROP}
+    if isinstance(node, list):
+        return [_lean(v) for v in node]
+    return node
+
+
+def wire_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The schema sent to the model: strict structure (types, required, additionalProperties=false, nullability)
+    without length/count/pattern constraints, which Pydantic re-validates on the reply."""
+    return _lean(strict_json_schema(model))
+
+
 def response_format(model: type[BaseModel], *, strict: bool) -> dict[str, Any]:
     return {"type": "json_schema",
-            "json_schema": {"name": model.__name__, "schema": strict_json_schema(model), "strict": strict}}
+            "json_schema": {"name": model.__name__, "schema": wire_schema(model), "strict": strict}}

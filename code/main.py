@@ -40,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--cases", type=str, default=None, help="comma-separated case_ids (dev)")
     run.add_argument("--run-id", type=str, default=None, help="explicit run id (default: timestamp)")
     run.add_argument("--samples", action="store_true", help="run on sample_marketing_requests.csv")
+    run.add_argument("--deterministic-tier-a", action="store_true", help="Tier A narration from the template (0 tokens)")
+    run.add_argument("--llm-time-budget-sec", type=float, default=None,
+                     help="wall-clock budget for live LLM calls; later cases go through FALLBACK_SKELETON")
+    run.add_argument("--skip-live-screen", action="store_true", help="heuristic screening only (flagged screen_degraded)")
     run.add_argument("--dry-run-deterministic", action="store_true",
                      help="no LLM calls: deterministic skeleton through verifier, checkpoint, traces and CSV writer")
 
@@ -48,7 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("evaluate", help="run the dual-layer evaluator on a finished run")
     ev.add_argument("--run-id", type=str, required=True)
-    ev.add_argument("--skip-judge", action="store_true", help="deterministic layer only")
+    ev.add_argument("--skip-judge", "--deterministic-only", dest="skip_judge", action="store_true",
+                    help="deterministic layer only")
+    ev.add_argument("--judge-sample", type=int, default=10, help="Layer-2 judge on N diverse cases (C/B/A)")
+    ev.add_argument("--output", type=str, default=None, help="output CSV to audit (default: the run's output)")
 
     idx = sub.add_parser("index-media", help="build code/media/media_index.jsonl")
     idx.add_argument("--rebuild", action="store_true", help="ignore cached entries and re-index every asset")
@@ -110,13 +117,65 @@ async def _run(cfg: dict) -> int:
             print(f"primed TPD from today's ledgers: {spent}", file=sys.stderr)
     try:
         orch = Orchestrator(s, routing, run_id=cfg["run_id"], requests_path=Path(cfg["requests"]), client=client,
-                            dry_run=cfg["dry_run"], media_index=index)
+                            dry_run=cfg["dry_run"], media_index=index,
+                            deterministic_tier_a=cfg.get("deterministic_tier_a", False),
+                            llm_time_budget_s=cfg.get("llm_time_budget_sec"), live_screen=not cfg.get("skip_live_screen", False))
         rep = await orch.run(requests, output=Path(cfg["output"]))
     finally:
         if client is not None:
             await client.aclose()
     print(json.dumps(rep.__dict__, indent=2, default=str))
     return 0 if rep.output and not rep.failed else 1
+
+
+async def _evaluate(args) -> int:
+    from agent.checkpoint import CheckpointStore
+    from agent.redaction import install_logging
+    from agent.routing import load_routing
+    from agent.tools import ToolContext
+    from agent.trace import atomic_write_text
+    from config.settings import get_settings
+    from evaluation.deterministic import audit, summarize
+    from evaluation.report import evaluation_md, usage_md
+    from verifier.writer import read_output_csv
+
+    s = get_settings()
+    install_logging("WARNING")
+    routing = load_routing(s.models_config)
+    cfg = json.loads((s.runs_dir / args.run_id / "run_config.json").read_text(encoding="utf-8"))
+    output = Path(args.output).resolve() if args.output else Path(cfg["output"])
+    store = CheckpointStore.for_run(s.runs_dir, args.run_id)
+    verdicts = audit(s.dataset_dir, Path(cfg["requests"]), output, store)
+    judged: dict = {}
+    note = "skipped (`--deterministic-only`)."
+    if not args.skip_judge and args.judge_sample > 0:
+        from agent.groq_client import GroqClient
+        from agent.orchestrator import prime_tpd_from_ledgers
+        from evaluation.judge import judge_sample, pick_sample
+        client = GroqClient(s, routing, run_id=args.run_id + "-judge", usage_path=s.runs_dir / args.run_id / "judge_usage.jsonl")
+        prime_tpd_from_ledgers(client, s.runs_dir)
+        try:
+            rows = {r.case_id: r for r in read_output_csv(output)}
+            with ToolContext.open(s.dataset_dir, request_files=(cfg["requests"],)) as ctx:
+                sample = pick_sample(verdicts, args.judge_sample)
+                judged = await judge_sample(client, ctx, rows, sample, CheckpointStore.for_run(s.runs_dir, args.run_id, "judge"))
+        finally:
+            await client.aclose()
+        ok = sum(1 for j in judged.values() if "evidence" in j)
+        note = (f"sample of {len(judged)} diverse cases (C/B/A round-robin), {ok} judged; qwen is today's preferred "
+                "cross-family judge, gpt-oss-120b fallback is flagged `same_family_judge`.")
+        for v in verdicts:
+            j = judged.get(v.case_id)
+            if j and "evidence" in j and v.verdict == "PASS" and min(j["evidence"], j["reasoning"], j["decision"]) <= 1:
+                v.verdict = "WARN"
+                v.reasons.append("judge pillar <= 1")
+    out_dir = CODE_DIR / "evaluation"
+    atomic_write_text(out_dir / "evaluation.md", evaluation_md(verdicts, run_id=args.run_id, judged=judged, judge_note=note))
+    atomic_write_text(out_dir / "usage_report.md", usage_md(s.runs_dir / args.run_id / "usage.jsonl",
+                                                            s.runs_dir / "media_index_usage.jsonl", routing,
+                                                            run_id=args.run_id, n_cases=len(verdicts)))
+    print(json.dumps({"verdicts": summarize(verdicts), "judged": len(judged)}, indent=2))
+    return 0 if all(v.verdict != "FAIL" for v in verdicts) else 1
 
 
 def _usage(run_id: str) -> int:
@@ -144,8 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         from media.index import cli
         return cli(args)
     if args.command == "evaluate":
-        print("`evaluate` is not implemented yet; it lands in Step 10 (evaluator).", file=sys.stderr)
-        return NOT_IMPLEMENTED_EXIT
+        return asyncio.run(_evaluate(args))
     if args.command == "usage":
         return _usage(args.run_id)
     from config.settings import REPO_ROOT, get_settings
@@ -162,7 +220,9 @@ def main(argv: list[str] | None = None) -> int:
         "%Y%m%dT%H%M%SZ")
     cfg = {"run_id": run_id, "requests": str(Path(requests).resolve()),
            "output": str(Path(args.output).resolve() if args.output else (REPO_ROOT / "output.csv")),
-           "limit": args.limit, "cases": args.cases, "dry_run": bool(args.dry_run_deterministic)}
+           "limit": args.limit, "cases": args.cases, "dry_run": bool(args.dry_run_deterministic),
+           "deterministic_tier_a": bool(args.deterministic_tier_a), "llm_time_budget_sec": args.llm_time_budget_sec,
+           "skip_live_screen": bool(args.skip_live_screen)}
     return asyncio.run(_run(cfg))
 
 

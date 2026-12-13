@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -95,7 +96,8 @@ def _media_by_ad(index, ads) -> dict[str, list[MediaFact]]:
 class Orchestrator:
     def __init__(self, settings: Settings, routing: Routing, *, run_id: str, requests_path: Path,
                  client: GroqClient | None = None, dry_run: bool = False, media_index=None,
-                 dataset_dir: Path | None = None) -> None:
+                 dataset_dir: Path | None = None, deterministic_tier_a: bool = False,
+                 llm_time_budget_s: float | None = None, live_screen: bool = True) -> None:
         if not dry_run and client is None:
             raise ValueError("a live run needs a GroqClient (or use dry_run=True)")
         self.s, self.routing, self.run_id = settings, routing, run_id
@@ -106,7 +108,11 @@ class Orchestrator:
         self.media_index = media_index
         self.runs_dir = settings.runs_dir
         self.store = CheckpointStore.for_run(settings.runs_dir, run_id)
-        self.screener = Screener.for_run(settings, run_id, self.client)
+        self.screener = Screener.for_run(settings, run_id, self.client if live_screen else None)
+        self.deterministic_tier_a = deterministic_tier_a
+        self.llm_time_budget_s = llm_time_budget_s
+        self._t0 = time.monotonic()
+        self._alt = 0
         self.ctx: ToolContext | None = None
         self.manifest = ""
 
@@ -125,6 +131,7 @@ class Orchestrator:
                   progress=None) -> RunReport:
         t0 = time.monotonic()
         rep = RunReport(run_id=self.run_id, total=len(requests))
+        self._t0 = t0
         self.manifest = manifest_digest(build_manifest(self.dataset_dir))
         self.ctx = ToolContext.open(self.dataset_dir, request_files=(str(self.requests_path.resolve()),))
         try:
@@ -133,7 +140,8 @@ class Orchestrator:
             rep.skipped = len(plan.skip)
             todo = [r for r in requests if r.case_id in set(plan.todo)]
             screened = await self._screen_all(todo)
-            todo.sort(key=lambda r: (self.ctx.bundle(r.case_id).triage.tier, self.ctx.bundle(r.case_id).triage.family))
+            order = {"C": 0, "B": 1, "A": 2}            # hardest first: today's quota buys C, then B
+            todo.sort(key=lambda r: (order[self.ctx.bundle(r.case_id).triage.tier], self.ctx.bundle(r.case_id).triage.family))
             sem = asyncio.Semaphore(self.s.global_concurrency)
 
             async def one(req: MarketingRequest) -> None:
@@ -245,7 +253,8 @@ class Orchestrator:
                                                                if k.startswith(f"ab_") and c.comparison_id in k)
                                  for c in bundle.comparisons})
             pack = build_pack(bundle, question_allowed="question" not in quarantined, allowed_text=allowed_text,
-                              media=media, ads=ads, segments=segments)
+                              media=media, ads=ads, segments=segments,
+                              scopes={x.scope_id: x for x in (*snap.eligible_scopes, *snap.ineligible_scopes)})
             ids = case_allowed_ids(bundle)
             nums = allowed_numbers(pack)
 
@@ -257,8 +266,14 @@ class Orchestrator:
             synth: Synthesis | None = None
             compliance: list = []
             repairs = 0
-            if self.dry_run or "question" in quarantined:
-                sm.go(S.FALLBACK_SKELETON, "dry-run deterministic" if self.dry_run else "question quarantined")
+            out_of_time = self._budget_left() <= 0
+            det_a = self.deterministic_tier_a and bundle.triage.tier == "A"
+            if self.dry_run or "question" in quarantined or det_a or out_of_time:
+                why = ("dry-run deterministic" if self.dry_run else "question quarantined" if "question" in quarantined
+                       else "deterministic tier A narration" if det_a else "LLM wall-clock budget exhausted")
+                if out_of_time and not det_a:
+                    flags.append("llm_time_budget")
+                sm.go(S.FALLBACK_SKELETON, why)
                 rec.record_verifier_round([], ["deterministic skeleton"], fallback_skeleton_used=True)
             else:
                 sm.go(S.SYNTHESIZE, f"role {pack.role}")
@@ -344,12 +359,32 @@ class Orchestrator:
             raise CaseFailed(f"{type(exc).__name__}: {exc}") from exc
 
     # -- LLM plumbing ------------------------------------------------------------------------------------------
+    def _budget_left(self) -> float:
+        if self.llm_time_budget_s is None:
+            return float("inf")
+        return self.llm_time_budget_s - (time.monotonic() - self._t0)
+
+    def _role(self, pack: PromptPack) -> str:
+        """B/C alternate between 120b-first and 20b-first chains so both TPM buckets work in parallel."""
+        alt = f"{pack.role}_alt"
+        if pack.tier in ("B", "C") and alt in self.routing.roles:
+            self._alt += 1
+            return alt if self._alt % 2 == 0 else pack.role
+        return pack.role
+
     async def _llm(self, pack: PromptPack, messages, rec: TraceRecorder, *, stage: str, repair_round: int):
         assert self.client is not None
         t0 = time.monotonic()
+        left = self._budget_left()
         try:
-            res = await self.client.chat(pack.role, messages, response_model=pack.schema, case_id=rec.case_id,
-                                         stage=stage)
+            if left <= 0:
+                raise GroqError("LLM wall-clock budget exhausted")
+            res = await asyncio.wait_for(self.client.chat(self._role(pack), messages, response_model=pack.schema,
+                                                          case_id=rec.case_id, stage=stage),
+                                         timeout=None if left == float("inf") else max(1.0, left))
+        except asyncio.TimeoutError:
+            rec.record_llm_call(stage=stage, role=pack.role, model=None, status="failed", repair_round=repair_round)
+            raise GroqError("LLM wall-clock budget exhausted") from None
         except (AllModelsFailed, GroqError):
             rec.record_llm_call(stage=stage, role=pack.role, model=None, status="failed", repair_round=repair_round,
                                 prompt_version=prompt_versions()["repair" if repair_round else pack.tier])
@@ -362,10 +397,15 @@ class Orchestrator:
     @staticmethod
     def _to_synthesis(out, bundle: EvidenceBundle) -> tuple[Synthesis, list]:
         base = skeleton(bundle)
+        if getattr(out, "rationale", None):
+            out = out.model_copy(update={"rationale": fit_sentences(out.rationale)})
         if isinstance(out, TierAOut):
             return Synthesis(rationale=out.rationale, analyzed=base.analyzed, proposed=base.proposed, source="llm"), []
         if isinstance(out, TierBOut):
-            analyzed = {a.comparison_id: a for a in out.analyzed}
+            # varied / held_fixed are pinned to the deterministic narrative parse; the LLM writes the finding
+            analyzed = {a.comparison_id: (a.model_copy(update={"varied": base.analyzed[a.comparison_id].varied,
+                                                               "held_fixed": base.analyzed[a.comparison_id].held_fixed})
+                                          if a.comparison_id in base.analyzed else a) for a in out.analyzed}
             proposed = out.proposed if out.proposed is not None else (base.proposed if wants_test(bundle.request.question, bundle) else None)
             return Synthesis(rationale=out.rationale, analyzed=analyzed or base.analyzed, proposed=proposed,
                              source="llm"), []
@@ -396,9 +436,29 @@ class Orchestrator:
         return new
 
 
+def fit_sentences(text: str, *, max_chars: int = 300, max_sentences: int = 3) -> str:
+    """Deterministic trim of LLM prose to the caps by dropping whole trailing sentences (never rewriting or
+    adding words). If even the first sentence is too long the text is returned unchanged for the verifier."""
+    t = " ".join(text.split())
+    sents = [x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z$0-9])", t) if x]
+    keep: list[str] = []
+    for x in sents[:max_sentences]:
+        if len(" ".join([*keep, x])) > max_chars:
+            break
+        keep.append(x)
+    return " ".join(keep) if keep else t
+
+
 # ------------------------------------------------------------------------------------------- run setup
+# Groq admits vision requests at ~2,048 tokens per image regardless of size; its TPD count ran 2.4x the billed
+# tokens in the Step 7 indexing run (198,065 counted vs 83,392 billed). Vision rows are primed with this factor.
+VISION_TPD_FACTOR = 2.4
+PRE_OPEN_TPD_FRACTION = 0.05
+
+
 def prime_tpd_from_ledgers(client: GroqClient, runs_dir: Path, *, now: datetime | None = None) -> dict[str, int]:
-    """Seed the limiter's TPD windows with today's spend from every usage ledger under runs/."""
+    """Seed the limiter's TPD windows with today's spend from every usage ledger under runs/, then pre-open the
+    breaker of any chat model with < 5% of its day left so no request is wasted on a 429."""
     now = now or datetime.now(timezone.utc)
     spent: dict[str, int] = {}
     paths = [*Path(runs_dir).glob("*/usage.jsonl"), Path(runs_dir) / "media_index_usage.jsonl"]
@@ -411,10 +471,16 @@ def prime_tpd_from_ledgers(client: GroqClient, runs_dir: Path, *, now: datetime 
             except (KeyError, ValueError):
                 continue
             tok = int(r.get("total_tokens") or 0) - int(r.get("cached_tokens") or 0)
+            if str(r.get("stage") or "").startswith("media_vision"):
+                tok = int(round(tok * VISION_TPD_FACTOR))
             model = r.get("model")
             if model in client.routing.models and tok > 0 and 0 <= age < 86_400:
                 client.limiter.prime_tpd(model, tok, age)
                 spent[model] = spent.get(model, 0) + tok
+    for model, spec in client.routing.models.items():
+        frac = client.limiter.tpd_remaining_fraction(model)
+        if spec.endpoint == "chat" and frac is not None and frac < PRE_OPEN_TPD_FRACTION:
+            client.breaker(model).record_failure("quota", open_for_s=client.s.breaker_max_cooldown_s)
     return spent
 
 

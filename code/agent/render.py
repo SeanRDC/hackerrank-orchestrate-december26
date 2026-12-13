@@ -13,6 +13,7 @@ template finding/decision rule, no creative claims (spec §3.2).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Iterable, Literal
@@ -142,10 +143,10 @@ def skeleton(bundle: EvidenceBundle) -> Synthesis:
     rationale = safe_text(f"{s1} {s2}")[:300]
     analyzed = {}
     for c in bundle.comparisons:
+        varied, held = narrative_lists(c)
         analyzed[c.comparison_id] = AnalyzedOut(
-            comparison_id=c.comparison_id, varied=[_clip(c.arms[0].narrative_changed_element)],
-            held_fixed=[_clip(c.arms[0].narrative_held_fixed)], single_change_isolated=c.single_change_candidate,
-            finding=_finding(c))
+            comparison_id=c.comparison_id, varied=varied, held_fixed=held,
+            single_change_isolated=c.single_change_candidate, finding=_finding(c))
     proposed = None
     if wants_test(req.question, bundle):
         metric = req.objective.replace("_", " ")
@@ -154,6 +155,43 @@ def skeleton(bundle: EvidenceBundle) -> Synthesis:
                                decision_rule=f"Switch only if the variant improves {metric} and {req.secondary_metric} "
                                              f"stays {req.secondary_operator} {_pct(req.secondary_limit_pct)} after both arms settle.")
     return Synthesis(rationale=rationale, analyzed=analyzed, proposed=proposed, creative=[], source="skeleton")
+
+
+_SHARED = re.compile(r"\bshared ([^.]+)\.", re.I)
+_CHANGED = re.compile(r"\b(?:The |the )?([\w\s-]{2,40}?) changed (from [^.]+|in [^.]+)\.")
+
+
+def narrative_lists(c: ComparisonFact) -> tuple[list[str], list[str]]:
+    """``varied`` / ``held_fixed`` phrases from the templated arm narratives (deterministic, grounded)."""
+    held: list[str] = []
+    for a in c.arms:
+        m = _SHARED.search(a.narrative_held_fixed)
+        if m:
+            parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", m.group(1))
+            held = [p.strip().removeprefix("total arm ").strip() for p in parts if p.strip()]
+            break
+    varied: list[str] = []
+    for a in c.arms:
+        m = _CHANGED.search(a.narrative_changed_element)
+        if m:
+            varied = [f"{m.group(1).strip().lower()} changed {m.group(2).strip()}"]
+            break
+    if not varied:                                   # other templates: the treatment's own change sentence
+        for a in c.arms:
+            sents = [x.strip() for x in re.split(r"(?<=[.”])\s+(?=[A-Z])", a.narrative_changed_element) if x.strip()]
+            tail = [x for x in sents if not x.startswith(("This is", "The caption", "The button", "The ad has", "Arm ",
+                                                          "Use the", "The incumbent", "Verify"))]
+            if tail:
+                varied = [_clip(tail[-1].rstrip("."), 100)]
+                break
+    if not varied:                                   # last resort: compare what the arms show
+        cap = [re.search(r"caption opens with “([^”]*)", a.narrative_changed_element) for a in c.arms]
+        btn = [re.search(r"button reads “([^”]*)", a.narrative_changed_element) for a in c.arms]
+        if all(cap) and len({m.group(1) for m in cap}) > 1:
+            varied.append("caption")
+        if all(btn) and len({m.group(1) for m in btn}) > 1:
+            varied.append("CTA label")
+    return (varied or [_clip(c.arms[0].narrative_changed_element)]), (held or [_clip(c.arms[0].narrative_held_fixed)])
 
 
 def _clip(t: str, n: int = 120) -> str:
@@ -212,6 +250,11 @@ def comparisons(bundle: EvidenceBundle, synth: Synthesis) -> list[Comparison]:
                 kw["sample_size_per_arm"] = q.sample_size_per_arm
             if q.result_date is not None:
                 kw["expected_result_date"] = q.result_date.isoformat()
+        if len(p.arms) != 2 or not p.varied or not p.held_fixed:      # malformed (unrepaired) → skeleton shape
+            sk = skeleton(bundle).proposed
+            if sk is not None:
+                p = p.model_copy(update={"arms": p.arms if len(p.arms) == 2 else sk.arms,
+                                         "varied": p.varied or sk.varied, "held_fixed": p.held_fixed or sk.held_fixed})
         out.append(Comparison(status="proposed", comparison_id=None, arms=[safe_text(x) for x in p.arms],
                               varied=[safe_text(x) for x in p.varied], held_fixed=[safe_text(x) for x in p.held_fixed],
                               decision_rule=_decision_rule(p.decision_rule, bundle), **kw))
